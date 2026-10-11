@@ -261,8 +261,13 @@ class ProgressPanel(ctk.CTkFrame):
     STAGES = [
         ("extract", "📤 Extract audio"),
         ("noise", "🔇 Reduce noise"),
-        ("enhance", "🎤 Enhance voice"),
-        ("dynamics", "📊 Balance audio"),
+        ("echo", "🔊 Remove echo"),
+        ("eq", "🎤 Enhance voice"),
+        ("deharsh", "✨ Smooth harshness"),
+        ("deess", "💨 Reduce sibilance"),
+        ("compress", "📊 Balance dynamics"),
+        ("smooth", "🎵 Final polish"),
+        ("normalize", "🔊 Normalize volume"),
         ("merge", "🎬 Create video"),
     ]
     

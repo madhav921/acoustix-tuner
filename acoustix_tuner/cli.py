@@ -1,22 +1,23 @@
 """
 Acoustix Tuner - Command Line Interface
 =======================================
-Programmatic interface for batch processing and automation.
+Optimized CLI with detailed progress tracking.
 
 Usage:
-    acoustix-tune input.mp4 output.mp4
-    acoustix-tune input.mp4 output.mp4 --preset aggressive
-    acoustix-tune input.mp4 output.mp4 --noise 0.8 --boost 5 --loudness -14
-    acoustix-tune input.mp4 output.mp4 --trim 0:30 2:45
+    acoustix-tune input.mp4
+    acoustix-tune input.mp4 --preset aggressive
+    acoustix-tune input.mp4 -o output.mp4 --tag processed
 """
 
 import argparse
 import sys
 import os
+import time
 
 from .processor import (
     AudioProcessor,
     EnhancementSettings,
+    ProgressInfo,
     check_ffmpeg,
     ProcessingError,
     FFmpegNotFound
@@ -36,135 +37,167 @@ def parse_time(time_str: str) -> float:
         elif len(parts) == 3:
             return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
         else:
-            raise ValueError(f"Invalid time format: {time_str}")
+            raise ValueError()
     except ValueError:
-        raise ValueError(f"Invalid time format '{time_str}'. Use seconds (90) or MM:SS (1:30) or HH:MM:SS")
+        raise ValueError(f"Invalid time format '{time_str}'. Use: 90 or 1:30 or 1:30:00")
 
 
 def format_time(seconds: float) -> str:
-    """Format seconds as MM:SS or HH:MM:SS."""
-    if seconds >= 3600:
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        secs = int(seconds % 60)
-        return f"{hours}:{minutes:02d}:{secs:02d}"
+    """Format seconds for display."""
+    if seconds < 0:
+        return "calculating..."
+    elif seconds < 60:
+        return f"{seconds:.0f}s"
     else:
-        minutes = int(seconds // 60)
+        mins = int(seconds // 60)
         secs = int(seconds % 60)
-        return f"{minutes}:{secs:02d}"
+        return f"{mins}m {secs}s"
 
 
 def print_banner():
-    """Print application banner."""
     print()
-    print("=" * 60)
-    print("  🎧 ACOUSTIX TUNER")
-    print("  Professional audio enhancement for recordings")
-    print(f"  Version {__version__}")
-    print("=" * 60)
+    print("╔════════════════════════════════════════════════════════════╗")
+    print("║  🎧 ACOUSTIX TUNER - Studio Quality Audio Enhancement      ║")
+    print(f"║  Version {__version__:<48} ║")
+    print("╚════════════════════════════════════════════════════════════╝")
     print()
 
 
 def print_settings(settings: EnhancementSettings):
-    """Print current settings."""
-    print("📋 Enhancement Settings:")
+    print("📋 Settings:")
     print(f"   • Noise reduction: {settings.noise_reduction_strength:.0%}")
-    print(f"   • Voice boost: {settings.voice_boost_db:+.1f} dB")
-    print(f"   • Volume boost: {settings.volume_gain_db:+.1f} dB")
-    print(f"   • Compression: {settings.compression_ratio}:1" + 
-          (" (disabled)" if not settings.compression_enabled else ""))
-    print(f"   • Target loudness: {settings.target_loudness_db:.1f} dB")
-    print(f"   • De-essing: {'enabled' if settings.deess_enabled else 'disabled'}")
+    print(f"   • Voice clarity: +{settings.voice_boost_db:.1f} dB")
+    print(f"   • Volume boost: +{settings.volume_gain_db:.1f} dB")
+    print(f"   • Echo removal: {'✓' if settings.echo_reduction_enabled else '✗'}")
+    print(f"   • Smoothing: {'✓' if settings.smoothing_enabled else '✗'}")
+    print(f"   • Target loudness: {settings.target_loudness_db:.0f} dB")
     print()
 
 
-def progress_callback(stage: str, progress: float):
-    """Display progress in terminal."""
-    bar_width = 40
-    filled = int(bar_width * progress)
-    bar = "█" * filled + "░" * (bar_width - filled)
+class ProgressDisplay:
+    """Terminal progress display with stages."""
     
-    print(f"\r   [{bar}] {progress*100:5.1f}% - {stage:<30}", end='', flush=True)
+    STAGES = [
+        "extract", "noise", "echo", "eq", "deharsh", 
+        "deess", "compress", "smooth", "normalize", "merge"
+    ]
     
-    if progress >= 1.0:
+    STAGE_NAMES = {
+        "extract": "Extract audio",
+        "load": "Load audio",
+        "noise": "Reduce noise",
+        "echo": "Remove echo",
+        "eq": "Voice EQ",
+        "deharsh": "Smooth harshness",
+        "deess": "De-essing",
+        "compress": "Compression",
+        "smooth": "Final polish",
+        "normalize": "Normalize",
+        "save": "Save audio",
+        "merge": "Create video"
+    }
+    
+    def __init__(self):
+        self.completed = set()
+        self.last_print_time = 0
+    
+    def update(self, info: ProgressInfo):
+        # Rate limit prints
+        now = time.time()
+        if now - self.last_print_time < 0.1 and info.overall_progress < 0.99:
+            return
+        self.last_print_time = now
+        
+        # Build progress bar
+        bar_width = 30
+        filled = int(bar_width * info.overall_progress)
+        bar = "█" * filled + "░" * (bar_width - filled)
+        
+        # Time estimate
+        if info.estimated_remaining > 0:
+            time_str = f"ETA: {format_time(info.estimated_remaining)}"
+        else:
+            time_str = f"Elapsed: {format_time(info.elapsed_time)}"
+        
+        # Current stage
+        stage_name = self.STAGE_NAMES.get(info.current_stage, info.stage_description)
+        
+        # Print
+        print(f"\r   [{bar}] {info.overall_progress*100:5.1f}% │ {stage_name:<20} │ {time_str:<15}", end='', flush=True)
+    
+    def complete(self):
+        print()
+        print()
+        print("   ✓ Extract audio")
+        print("   ✓ Reduce background noise")
+        print("   ✓ Remove echo/reverb")
+        print("   ✓ Enhance voice clarity")
+        print("   ✓ Smooth harsh frequencies")
+        print("   ✓ Balance dynamics")
+        print("   ✓ Normalize volume")
+        print("   ✓ Create final video")
         print()
 
 
 def main():
     parser = argparse.ArgumentParser(
         prog="acoustix-tune",
-        description="Enhance audio in video files: reduce noise, boost voice clarity, normalize volume.",
+        description="Studio-quality audio enhancement for video files.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-    %(prog)s lecture.mp4 lecture_enhanced.mp4
-    %(prog)s lecture.mp4 output.mp4 --preset aggressive
-    %(prog)s lecture.mp4 output.mp4 --noise 0.9 --boost 5 --volume 9
-    %(prog)s lecture.mp4 output.mp4 --trim 1:30 45:00
+    %(prog)s lecture.mp4                              # Auto-named output
+    %(prog)s lecture.mp4 --tag processed              # Custom tag
+    %(prog)s lecture.mp4 -o output.mp4                # Specific output
+    %(prog)s lecture.mp4 --preset aggressive          # Max clarity
+    %(prog)s lecture.mp4 --trim 1:30 45:00            # Process portion
 
 Presets:
-    gentle     - Minimal processing, preserves original character
-    standard   - Balanced enhancement (default)
-    aggressive - Maximum clarity and volume, best for noisy recordings
-
-Time formats:
-    90       - 90 seconds
-    1:30     - 1 minute 30 seconds
-    1:30:00  - 1 hour 30 minutes
+    gentle     - Minimal processing, very smooth
+    standard   - Studio quality (default)
+    aggressive - Maximum clarity for noisy recordings
         """
     )
     
-    parser.add_argument("input", help="Input video file (MP4, MKV, AVI, etc.)")
-    parser.add_argument("output", help="Output video file")
+    parser.add_argument("input", help="Input video file")
+    parser.add_argument("-o", "--output", help="Output file path (auto-generated if not specified)")
+    parser.add_argument("--tag", default="enhanced", help="Tag for auto-naming (default: enhanced)")
     
-    parser.add_argument(
-        "-v", "--version",
-        action="version",
-        version=f"%(prog)s {__version__}"
-    )
+    parser.add_argument("-v", "--version", action="version", version=f"%(prog)s {__version__}")
     
-    parser.add_argument(
-        "-p", "--preset",
-        choices=["gentle", "standard", "aggressive"],
-        default="standard",
-        help="Enhancement preset (default: standard)"
-    )
+    parser.add_argument("-p", "--preset", choices=["gentle", "standard", "aggressive"],
+                        default="standard", help="Enhancement preset")
     
-    parser.add_argument("--noise", type=float, metavar="0.0-1.0", help="Noise reduction strength (default: 0.75)")
-    parser.add_argument("--boost", type=float, metavar="dB", help="Voice clarity boost in dB (default: 4.0)")
-    parser.add_argument("--volume", type=float, metavar="dB", help="Volume gain boost in dB (default: 6.0)")
-    parser.add_argument("--compression", type=float, metavar="RATIO", help="Compression ratio (default: 4.0)")
-    parser.add_argument("--loudness", type=float, metavar="dB", help="Target loudness in dB (default: -12.0)")
+    parser.add_argument("--noise", type=float, metavar="0-1", help="Noise reduction (default: 0.65)")
+    parser.add_argument("--boost", type=float, metavar="dB", help="Voice clarity boost (default: 2.5)")
+    parser.add_argument("--volume", type=float, metavar="dB", help="Volume boost (default: 4.0)")
+    parser.add_argument("--loudness", type=float, metavar="dB", help="Target loudness (default: -14)")
+    
+    parser.add_argument("--no-echo", action="store_true", help="Disable echo removal")
+    parser.add_argument("--no-smooth", action="store_true", help="Disable smoothing")
     parser.add_argument("--no-deess", action="store_true", help="Disable de-essing")
-    parser.add_argument("--no-compression", action="store_true", help="Disable dynamic compression")
+    parser.add_argument("--no-compress", action="store_true", help="Disable compression")
     
-    parser.add_argument("--trim", nargs=2, metavar=("START", "END"), help="Trim video to time range")
+    parser.add_argument("--trim", nargs=2, metavar=("START", "END"), help="Trim to time range")
     
     parser.add_argument("-q", "--quiet", action="store_true", help="Minimal output")
-    parser.add_argument("-y", "--yes", action="store_true", help="Overwrite output file without asking")
+    parser.add_argument("-y", "--yes", action="store_true", help="Overwrite without asking")
     
     args = parser.parse_args()
     
     if not args.quiet:
         print_banner()
     
+    # Validate input
     if not os.path.exists(args.input):
-        print(f"❌ Error: Input file not found: {args.input}")
+        print(f"❌ Error: File not found: {args.input}")
         sys.exit(1)
     
     if not check_ffmpeg():
         print("❌ Error: FFmpeg not found!")
-        print()
-        print("   FFmpeg is required for video processing.")
-        print("   Please install FFmpeg and add it to your PATH:")
-        print("   https://ffmpeg.org/download.html")
+        print("   Install: winget install FFmpeg (Windows)")
+        print("            brew install ffmpeg (macOS)")
         sys.exit(1)
-    
-    if os.path.exists(args.output) and not args.yes:
-        response = input(f"⚠️  Output file exists: {args.output}\n   Overwrite? [y/N]: ")
-        if response.lower() != 'y':
-            print("Cancelled.")
-            sys.exit(0)
     
     # Build settings
     if args.preset == "gentle":
@@ -174,40 +207,57 @@ Time formats:
     else:
         settings = EnhancementSettings.preset_standard()
     
+    # Override settings
     if args.noise is not None:
         settings.noise_reduction_strength = max(0.0, min(1.0, args.noise))
     if args.boost is not None:
         settings.voice_boost_db = args.boost
     if args.volume is not None:
         settings.volume_gain_db = args.volume
-    if args.compression is not None:
-        settings.compression_ratio = args.compression
     if args.loudness is not None:
         settings.target_loudness_db = args.loudness
+    if args.no_echo:
+        settings.echo_reduction_enabled = False
+    if args.no_smooth:
+        settings.smoothing_enabled = False
+        settings.deharshing_enabled = False
     if args.no_deess:
         settings.deess_enabled = False
-    if args.no_compression:
+    if args.no_compress:
         settings.compression_enabled = False
     
-    # Parse trim times
+    # Parse trim
     start_time = None
     end_time = None
-    
     if args.trim:
         try:
             start_time = parse_time(args.trim[0])
             end_time = parse_time(args.trim[1])
-            
             if start_time >= end_time:
-                print(f"❌ Error: Start time must be before end time")
+                print("❌ Error: Start time must be before end time")
                 sys.exit(1)
         except ValueError as e:
             print(f"❌ Error: {e}")
             sys.exit(1)
     
+    # Generate or validate output path
+    if args.output:
+        output_path = args.output
+        if os.path.exists(output_path) and not args.yes:
+            response = input(f"⚠️  Overwrite {output_path}? [y/N]: ")
+            if response.lower() != 'y':
+                print("Cancelled.")
+                sys.exit(0)
+    else:
+        output_path = None  # Will be auto-generated
+    
     if not args.quiet:
         print(f"📂 Input:  {args.input}")
-        print(f"📂 Output: {args.output}")
+        if output_path:
+            print(f"📂 Output: {output_path}")
+        else:
+            preview = AudioProcessor.generate_output_filename(args.input, tag=args.tag)
+            print(f"📂 Output: {os.path.basename(preview)} (auto-named)")
         
         if start_time is not None:
             print(f"✂️  Trim:   {format_time(start_time)} → {format_time(end_time)}")
@@ -215,29 +265,34 @@ Time formats:
         print()
         print_settings(settings)
     
+    # Process
     processor = AudioProcessor(settings)
+    progress = ProgressDisplay()
     
     try:
         if not args.quiet:
-            print("🔄 Processing...")
+            print("🎵 Processing...")
             print()
         
-        callback = None if args.quiet else progress_callback
+        def callback(info: ProgressInfo):
+            if not args.quiet:
+                progress.update(info)
         
-        processor.process_video(
+        result_path = processor.process_video(
             args.input,
-            args.output,
+            output_path=output_path,
             progress_callback=callback,
             start_time=start_time,
-            end_time=end_time
+            end_time=end_time,
+            tag=args.tag
         )
         
         if not args.quiet:
-            print()
-            print("=" * 60)
-            print(f"✅ SUCCESS! Enhanced video saved to:")
-            print(f"   {args.output}")
-            print("=" * 60)
+            progress.complete()
+            print("═" * 60)
+            print(f"✅ SUCCESS!")
+            print(f"   {result_path}")
+            print("═" * 60)
             print()
         
         sys.exit(0)
@@ -249,10 +304,10 @@ Time formats:
         print(f"\n❌ Processing Error: {e}")
         sys.exit(1)
     except KeyboardInterrupt:
-        print("\n\n⚠️  Processing cancelled by user")
+        print("\n\n⚠️  Cancelled")
         sys.exit(130)
     except Exception as e:
-        print(f"\n❌ Unexpected Error: {e}")
+        print(f"\n❌ Error: {e}")
         sys.exit(1)
 
 

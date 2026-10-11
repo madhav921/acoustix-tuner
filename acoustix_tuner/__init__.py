@@ -1,40 +1,46 @@
 """
-Acoustix Tuner - Professional Audio Enhancement for Lectures
-============================================================
+Acoustix Tuner - Studio Quality Audio Enhancement
+=================================================
 
-A Python library and application for enhancing audio quality in video recordings.
-Perfect for lectures, podcasts, presentations, and any speech-based content.
+Professional audio enhancement for lectures, podcasts, and presentations.
+Delivers crystal-clear voice with no harshness, crackling, or echo.
 
 Features:
-    - Noise reduction (removes background noise, hum, hiss)
-    - Voice enhancement (boosts speech clarity)
-    - Dynamic compression (balances quiet/loud parts)
-    - Volume normalization (consistent loudness)
-    - De-essing (reduces harsh sibilants)
+    - Noise reduction (background noise, hum, hiss)
+    - Echo/reverb removal
+    - Voice enhancement with smooth EQ
+    - De-harshing for pleasant sound
+    - Dynamic compression for consistent volume
+    - Volume normalization
+    - Auto file naming with counters
 
 Quick Start:
     >>> from acoustix_tuner import AudioProcessor, EnhancementSettings
     >>> 
-    >>> # Use a preset
-    >>> settings = EnhancementSettings.preset_standard()
+    >>> processor = AudioProcessor()  # Uses studio-quality defaults
+    >>> processor.process_video("lecture.mp4")  # Auto-names output
+    
+    >>> # Or with custom settings
+    >>> settings = EnhancementSettings.preset_aggressive()
     >>> processor = AudioProcessor(settings)
-    >>> processor.process_video("lecture.mp4", "enhanced.mp4")
+    >>> processor.process_video("lecture.mp4", tag="cleaned")
 
-For GUI:
+GUI:
     $ acoustix-tuner
 
-For CLI:
-    $ acoustix-tune input.mp4 output.mp4 --preset aggressive
+CLI:
+    $ acoustix-tune lecture.mp4 --preset aggressive
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __author__ = "Madhav"
-__email__ = ""
-__description__ = "Professional audio enhancement for lecture recordings"
+__description__ = "Studio-quality audio enhancement for lectures and recordings"
 
 from .processor import (
     AudioProcessor,
     EnhancementSettings,
+    ProgressInfo,
+    ProcessingStage,
     ProcessingError,
     ProcessingCancelled,
     FFmpegNotFound,
@@ -45,6 +51,8 @@ from .processor import (
 __all__ = [
     "AudioProcessor",
     "EnhancementSettings",
+    "ProgressInfo",
+    "ProcessingStage",
     "ProcessingError",
     "ProcessingCancelled",
     "FFmpegNotFound",

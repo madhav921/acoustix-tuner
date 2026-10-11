@@ -266,9 +266,9 @@ class AudioProcessor:
         return output
     
     def reduce_echo(self, audio: np.ndarray, sr: int) -> np.ndarray:
-        """Echo/reverb reduction using spectral subtraction."""
+        """Echo/reverb reduction using spectral subtraction - CHUNKED for long audio."""
         self._check_cancelled()
-        debug_log(f"[reduce_echo] Starting - audio length: {len(audio)} samples")
+        debug_log(f"[reduce_echo] Starting - audio length: {len(audio)} samples ({len(audio)/sr:.1f}s)")
         
         if not self.settings.echo_reduction_enabled:
             debug_log("[reduce_echo] Skipped (disabled)")
@@ -276,33 +276,72 @@ class AudioProcessor:
         
         n_fft = 2048
         hop = 512
+        chunk_duration = 30  # Process 30 seconds at a time
+        chunk_size = sr * chunk_duration
+        overlap = sr * 2  # 2 second overlap for smooth transitions
         
-        debug_log("[reduce_echo] Computing STFT...")
+        # If audio is short enough, process in one go
+        if len(audio) <= chunk_size:
+            debug_log("[reduce_echo] Single chunk processing...")
+            return self._reduce_echo_chunk(audio, sr, n_fft, hop)
+        
+        # Process in chunks for long audio
+        debug_log(f"[reduce_echo] Processing in {chunk_duration}s chunks with {overlap/sr:.0f}s overlap...")
+        output = np.zeros_like(audio)
+        weight = np.zeros_like(audio)
+        
+        total_chunks = (len(audio) + chunk_size - overlap - 1) // (chunk_size - overlap)
+        chunk_idx = 0
+        
+        for start in range(0, len(audio), chunk_size - overlap):
+            self._check_cancelled()
+            end = min(start + chunk_size, len(audio))
+            chunk = audio[start:end]
+            
+            chunk_idx += 1
+            debug_log(f"[reduce_echo] Processing chunk {chunk_idx}/{total_chunks} ({start/sr:.0f}s - {end/sr:.0f}s)...")
+            
+            processed = self._reduce_echo_chunk(chunk, sr, n_fft, hop)
+            
+            # Create crossfade window
+            window = np.ones(len(processed))
+            fade_len = min(overlap, len(processed) // 4)
+            if start > 0 and fade_len > 0:
+                window[:fade_len] = np.linspace(0, 1, fade_len)
+            if end < len(audio) and fade_len > 0:
+                window[-fade_len:] = np.linspace(1, 0, fade_len)
+            
+            output[start:start+len(processed)] += processed * window
+            weight[start:start+len(processed)] += window
+            
+            debug_log(f"[reduce_echo] Chunk {chunk_idx} done")
+        
+        # Normalize by weight
+        weight = np.maximum(weight, 1e-10)
+        output = output / weight
+        
+        debug_log("[reduce_echo] Complete")
+        return output
+    
+    def _reduce_echo_chunk(self, audio: np.ndarray, sr: int, n_fft: int, hop: int) -> np.ndarray:
+        """Process a single chunk for echo reduction."""
         f, t, Zxx = signal.stft(audio, sr, nperseg=n_fft, noverlap=n_fft-hop)
-        debug_log(f"[reduce_echo] STFT shape: {Zxx.shape}")
-        
-        debug_log("[reduce_echo] Computing magnitude and phase...")
         magnitude = np.abs(Zxx)
         phase = np.angle(Zxx)
         
-        debug_log("[reduce_echo] Applying median filter for dry estimate...")
+        # Estimate dry signal using median filter
         dry_estimate = median_filter(magnitude, size=(1, 15))
-        debug_log("[reduce_echo] Median filter done")
         
-        debug_log("[reduce_echo] Computing reverb reduction...")
+        # Reduce reverb
         strength = self.settings.echo_reduction_strength
         reverb_mask = magnitude > dry_estimate
         reduction = np.ones_like(magnitude)
         reduction[reverb_mask] = (dry_estimate[reverb_mask] / (magnitude[reverb_mask] + 1e-10)) ** strength
         reduction = np.clip(reduction, 0.3, 1.0)
         
-        debug_log("[reduce_echo] Applying reduction...")
         magnitude_reduced = magnitude * reduction
         Zxx_reduced = magnitude_reduced * np.exp(1j * phase)
-        
-        debug_log("[reduce_echo] Computing inverse STFT...")
         _, audio_out = signal.istft(Zxx_reduced, sr, nperseg=n_fft, noverlap=n_fft-hop)
-        debug_log("[reduce_echo] Inverse STFT done")
         
         # Match length
         if len(audio_out) != len(audio):
@@ -311,7 +350,6 @@ class AudioProcessor:
             else:
                 audio_out = np.pad(audio_out, (0, len(audio) - len(audio_out)))
         
-        debug_log("[reduce_echo] Complete")
         return audio_out
     
     def enhance_voice_eq(self, audio: np.ndarray, sr: int) -> np.ndarray:

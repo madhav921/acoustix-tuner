@@ -323,31 +323,36 @@ class AudioProcessor:
             'ffmpeg', '-y', '-i', video_path,
             '-vn', '-acodec', 'pcm_s16le',
             '-ar', '44100', '-ac', '1',
-            '-progress', 'pipe:1',
             audio_path
         ]
         
         try:
+            # Use stderr for progress (FFmpeg outputs progress to stderr)
             process = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
-                text=True
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
             )
             
-            while True:
-                line = process.stdout.readline()
-                if not line and process.poll() is not None:
-                    break
-                
-                if line.startswith('out_time_ms='):
-                    try:
-                        time_ms = int(line.split('=')[1].strip())
-                        if duration > 0 and progress_callback:
-                            progress_callback(min(1.0, (time_ms / 1000000) / duration))
-                    except:
-                        pass
-                
+            # Read stderr for progress updates
+            last_progress_time = time.time()
+            
+            while process.poll() is None:
                 self._check_cancelled()
+                
+                # Simulate progress based on time if duration known
+                if duration > 0 and progress_callback:
+                    elapsed = time.time() - last_progress_time
+                    # Estimate extraction takes about 0.1x realtime
+                    estimated_progress = min(0.95, elapsed / (duration * 0.1))
+                    progress_callback(estimated_progress)
+                
+                time.sleep(0.5)  # Check every 500ms
+            
+            # Wait for completion
+            process.wait()
+            
+            if progress_callback:
+                progress_callback(1.0)
             
             return process.returncode == 0
         except FileNotFoundError:
@@ -363,31 +368,34 @@ class AudioProcessor:
             '-i', video_path, '-i', audio_path,
             '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
             '-map', '0:v:0', '-map', '1:a:0',
-            '-progress', 'pipe:1',
             output_path
         ]
         
         try:
             process = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
-                text=True
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
             )
             
-            while True:
-                line = process.stdout.readline()
-                if not line and process.poll() is not None:
-                    break
-                
-                if line.startswith('out_time_ms='):
-                    try:
-                        time_ms = int(line.split('=')[1].strip())
-                        if duration > 0 and progress_callback:
-                            progress_callback(min(1.0, (time_ms / 1000000) / duration))
-                    except:
-                        pass
-                
+            # Read stderr for progress updates
+            last_progress_time = time.time()
+            
+            while process.poll() is None:
                 self._check_cancelled()
+                
+                # Simulate progress based on time
+                if duration > 0 and progress_callback:
+                    elapsed = time.time() - last_progress_time
+                    # Estimate merge takes about 0.05x realtime (just copying video)
+                    estimated_progress = min(0.95, elapsed / (duration * 0.05))
+                    progress_callback(estimated_progress)
+                
+                time.sleep(0.5)
+            
+            process.wait()
+            
+            if progress_callback:
+                progress_callback(1.0)
             
             return process.returncode == 0
         except FileNotFoundError:

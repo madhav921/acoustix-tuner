@@ -822,7 +822,8 @@ class AcoustixTunerApp(ctk.CTk):
         def process_thread():
             try:
                 def progress_callback(info: ProgressInfo):
-                    self.after(0, lambda: self.progress_panel.update_progress(info))
+                    # Capture info by value using default argument
+                    self.after(0, lambda i=info: self.progress_panel.update_progress(i))
                 
                 if use_selection:
                     output_path = self.processor.process_video(

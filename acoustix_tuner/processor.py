@@ -176,10 +176,8 @@ class AudioProcessor:
             
             def update(t, p: float):
                 t.progress = min(1.0, max(0.0, p))
-                now = time.time()
-                if now - t.last_report >= 0.15:
-                    t._report()
-                    t.last_report = now
+                # Always report - let GUI handle throttling
+                t._report()
             
             def complete(t, stage: str = None):
                 if stage:
@@ -319,55 +317,52 @@ class AudioProcessor:
     
     def reduce_noise(self, audio: np.ndarray, sr: int, progress_cb=None) -> np.ndarray:
         """
-        Noise reduction - same quality, optimized chunk size.
-        Uses 60-second chunks to reduce noisereduce overhead.
+        Noise reduction - OPTIMIZED for long audio.
+        Uses 30-second chunks with simpler settings for speed.
         """
         self._check_cancelled()
         
-        chunk_samples = sr * 60  # 60 second chunks (was 30s - less overhead now)
+        chunk_duration = 30  # seconds per chunk
+        chunk_samples = sr * chunk_duration
         total = len(audio)
         
+        # For short audio, process directly
         if total <= chunk_samples:
             result = nr.reduce_noise(
                 y=audio, sr=sr,
                 prop_decrease=self.settings.noise_reduction_strength,
                 stationary=True,
-                n_fft=2048, hop_length=512,
-                n_std_thresh_stationary=1.2,
-                time_mask_smooth_ms=100,
-                freq_mask_smooth_hz=200
+                n_fft=2048, hop_length=1024,  # Larger hop = faster
             )
             if progress_cb:
                 progress_cb(1.0)
             return result
         
-        # Process in chunks
+        # Process in chunks with progress updates
         output = np.zeros_like(audio)
-        pos = 0
-        chunk_idx = 0
         num_chunks = (total + chunk_samples - 1) // chunk_samples
         
-        while pos < total:
+        for chunk_idx in range(num_chunks):
             self._check_cancelled()
-            end = min(pos + chunk_samples, total)
-            chunk = audio[pos:end]
             
+            start = chunk_idx * chunk_samples
+            end = min(start + chunk_samples, total)
+            chunk = audio[start:end]
+            
+            # Process chunk
             processed = nr.reduce_noise(
                 y=chunk, sr=sr,
                 prop_decrease=self.settings.noise_reduction_strength,
                 stationary=True,
-                n_fft=2048, hop_length=512,
-                n_std_thresh_stationary=1.2,
-                time_mask_smooth_ms=100,
-                freq_mask_smooth_hz=200
+                n_fft=2048, hop_length=1024,  # Larger hop = faster
             )
             
-            output[pos:end] = processed[:end-pos]
-            pos = end
-            chunk_idx += 1
+            # Copy result
+            output[start:end] = processed[:end-start]
             
+            # Update progress after EACH chunk
             if progress_cb:
-                progress_cb(chunk_idx / num_chunks)
+                progress_cb((chunk_idx + 1) / num_chunks)
         
         return output
     

@@ -1,13 +1,14 @@
 """
 Acoustix Tuner - GUI Application
 ================================
-Modern graphical interface with detailed progress tracking.
+Modern graphical interface with real-time progress tracking and waveform visualization.
 
 Features:
-- Waveform visualization with selection
-- Processing stage checkpoints
-- Estimated time remaining
-- Auto file naming with counter
+- Live waveform showing enhanced audio
+- Processing stage checkpoints with ticks
+- Accurate estimated time remaining
+- Continuous progress updates (every 5-10s)
+- Auto file naming with 'acoustix' tag
 """
 
 import os
@@ -16,9 +17,10 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from pathlib import Path
-from typing import Optional
+from typing import Optional, List
 import tempfile
 import time
+import queue
 
 import customtkinter as ctk
 import numpy as np
@@ -39,7 +41,7 @@ ctk.set_default_color_theme("blue")
 
 
 class WaveformCanvas(ctk.CTkCanvas):
-    """Canvas widget for displaying audio waveform with selection."""
+    """Canvas widget for displaying audio waveform with selection and live updates."""
     
     def __init__(self, master, **kwargs):
         super().__init__(master, **kwargs)
@@ -53,11 +55,13 @@ class WaveformCanvas(ctk.CTkCanvas):
         self.has_selection: bool = False
         
         self.wave_color = '#4a90d9'
+        self.wave_color_enhanced = '#50C878'  # Green for enhanced
         self.selection_color = '#3d5a80'
         self.handle_color = '#98c1d9'
         self.text_color = '#e0e0e0'
         
         self.dragging = None
+        self.is_enhanced = False
         
         self.bind('<Button-1>', self._on_click)
         self.bind('<B1-Motion>', self._on_drag)
@@ -70,14 +74,24 @@ class WaveformCanvas(ctk.CTkCanvas):
         self.delete('all')
         w = self.winfo_width() or 600
         h = self.winfo_height() or 100
-        self.create_text(w // 2, h // 2, text="No video loaded", fill='#666666', font=('Segoe UI', 12))
+        self.create_text(w // 2, h // 2, text="Load a video to see waveform", 
+                        fill='#666666', font=('Segoe UI', 12))
     
-    def load_waveform(self, audio_data: np.ndarray, sample_rate: int, duration: float):
-        self.duration = duration
-        self.selection_start = 0.0
-        self.selection_end = duration
-        self.has_selection = False
+    def load_waveform(self, audio_data: np.ndarray, sample_rate: int = 44100, 
+                      duration: float = 0.0, is_enhanced: bool = False):
+        """Load and display waveform data."""
+        if duration > 0:
+            self.duration = duration
+        elif sample_rate > 0:
+            self.duration = len(audio_data) / sample_rate
         
+        if not self.has_selection:
+            self.selection_start = 0.0
+            self.selection_end = self.duration
+        
+        self.is_enhanced = is_enhanced
+        
+        # Downsample for display
         target_points = 1000
         if len(audio_data) > target_points:
             step = len(audio_data) // target_points
@@ -89,15 +103,20 @@ class WaveformCanvas(ctk.CTkCanvas):
         else:
             self.waveform_data = np.abs(audio_data)
         
-        max_val = np.max(self.waveform_data)
+        max_val = np.max(self.waveform_data) if len(self.waveform_data) > 0 else 1.0
         if max_val > 0:
             self.waveform_data = self.waveform_data / max_val
         
         self._draw()
     
+    def update_waveform(self, audio_data: np.ndarray):
+        """Update waveform with new processed audio (called during processing)."""
+        self.load_waveform(audio_data, is_enhanced=True)
+    
     def clear(self):
         self.waveform_data = None
         self.duration = 0.0
+        self.is_enhanced = False
         self._draw_empty()
     
     def get_selection(self) -> tuple:
@@ -105,11 +124,11 @@ class WaveformCanvas(ctk.CTkCanvas):
             return (self.selection_start, self.selection_end)
         return (0.0, self.duration)
     
-    def _time_to_x(self, time: float) -> int:
+    def _time_to_x(self, time_val: float) -> int:
         w = self.winfo_width()
         if self.duration <= 0:
             return 0
-        return int((time / self.duration) * w)
+        return int((time_val / self.duration) * w)
     
     def _x_to_time(self, x: int) -> float:
         w = self.winfo_width()
@@ -120,7 +139,7 @@ class WaveformCanvas(ctk.CTkCanvas):
     def _draw(self):
         self.delete('all')
         
-        if self.waveform_data is None:
+        if self.waveform_data is None or len(self.waveform_data) == 0:
             self._draw_empty()
             return
         
@@ -128,19 +147,25 @@ class WaveformCanvas(ctk.CTkCanvas):
         h = self.winfo_height()
         mid_y = h // 2
         
+        # Selection background
         if self.has_selection:
             x1 = self._time_to_x(self.selection_start)
             x2 = self._time_to_x(self.selection_end)
             self.create_rectangle(x1, 0, x2, h, fill=self.selection_color, outline='')
         
+        # Draw waveform bars
         points = len(self.waveform_data)
-        x_step = w / points
+        x_step = w / points if points > 0 else 1
+        color = self.wave_color_enhanced if self.is_enhanced else self.wave_color
         
         for i, amp in enumerate(self.waveform_data):
             x = int(i * x_step)
             bar_height = int(amp * (h * 0.8) / 2)
-            self.create_line(x, mid_y - bar_height, x, mid_y + bar_height, fill=self.wave_color, width=1)
+            if bar_height > 0:
+                self.create_line(x, mid_y - bar_height, x, mid_y + bar_height, 
+                               fill=color, width=1)
         
+        # Selection handles
         if self.has_selection:
             x1 = self._time_to_x(self.selection_start)
             x2 = self._time_to_x(self.selection_end)
@@ -150,6 +175,11 @@ class WaveformCanvas(ctk.CTkCanvas):
             self.create_polygon(x2, 0, x2 - 10, 0, x2, 15, fill=self.handle_color, outline='')
         
         self._draw_time_markers()
+        
+        # Enhanced indicator
+        if self.is_enhanced:
+            self.create_text(w - 10, 10, text="✓ Enhanced", fill='#50C878', 
+                           font=('Segoe UI', 9), anchor='ne')
     
     def _draw_time_markers(self):
         if self.duration <= 0:
@@ -160,18 +190,28 @@ class WaveformCanvas(ctk.CTkCanvas):
         
         if self.duration < 60:
             interval = 10
-        elif self.duration < 300:
-            interval = 30
-        else:
+        elif self.duration < 600:
             interval = 60
+        elif self.duration < 3600:
+            interval = 300
+        else:
+            interval = 600
         
         for t in range(0, int(self.duration) + 1, interval):
             x = self._time_to_x(t)
             self.create_line(x, h - 5, x, h, fill=self.text_color, width=1)
-            minutes = t // 60
-            seconds = t % 60
-            label = f"{minutes}:{seconds:02d}"
-            self.create_text(x, h - 12, text=label, fill=self.text_color, font=('Segoe UI', 8), anchor='s')
+            
+            if self.duration >= 3600:
+                hours = t // 3600
+                mins = (t % 3600) // 60
+                label = f"{hours}:{mins:02d}"
+            else:
+                minutes = t // 60
+                seconds = t % 60
+                label = f"{minutes}:{seconds:02d}"
+            
+            self.create_text(x, h - 12, text=label, fill=self.text_color, 
+                           font=('Segoe UI', 8), anchor='s')
     
     def _on_click(self, event):
         if self.waveform_data is None:
@@ -197,12 +237,12 @@ class WaveformCanvas(ctk.CTkCanvas):
         if not self.dragging or self.waveform_data is None:
             return
         
-        time = max(0, min(self._x_to_time(event.x), self.duration))
+        time_val = max(0, min(self._x_to_time(event.x), self.duration))
         
         if self.dragging == 'start':
-            self.selection_start = min(time, self.selection_end - 0.1)
+            self.selection_start = min(time_val, self.selection_end - 0.1)
         elif self.dragging == 'end':
-            self.selection_end = max(time, self.selection_start + 0.1)
+            self.selection_end = max(time_val, self.selection_start + 0.1)
         
         self._draw()
     
@@ -216,13 +256,13 @@ class WaveformCanvas(ctk.CTkCanvas):
 
 
 class ProgressPanel(ctk.CTkFrame):
-    """Progress panel with stage checkpoints and time estimation."""
+    """Progress panel with stage checkpoints, progress bar, and time estimation."""
     
-    STAGE_LABELS = [
+    STAGES = [
         ("extract", "📤 Extract audio"),
         ("noise", "🔇 Reduce noise"),
         ("echo", "🔊 Remove echo"),
-        ("eq", "🎤 Enhance voice"),
+        ("eq", "🎤 Voice enhancement"),
         ("deharsh", "✨ Smooth harshness"),
         ("deess", "💨 Reduce sibilance"),
         ("compress", "📊 Balance dynamics"),
@@ -236,24 +276,19 @@ class ProgressPanel(ctk.CTkFrame):
         
         self.configure(fg_color='#1e1e2e')
         
-        # Header
+        # Header with status and time
         header = ctk.CTkFrame(self, fg_color='transparent')
         header.pack(fill='x', padx=10, pady=(10, 5))
         
         self.status_label = ctk.CTkLabel(
-            header,
-            text="Ready to process",
-            font=ctk.CTkFont(size=14, weight="bold"),
-            anchor='w'
+            header, text="Ready to process",
+            font=ctk.CTkFont(size=14, weight="bold"), anchor='w'
         )
         self.status_label.pack(side='left')
         
         self.time_label = ctk.CTkLabel(
-            header,
-            text="",
-            font=ctk.CTkFont(size=12),
-            text_color='#888888',
-            anchor='e'
+            header, text="",
+            font=ctk.CTkFont(size=12), text_color='#888888', anchor='e'
         )
         self.time_label.pack(side='right')
         
@@ -264,49 +299,39 @@ class ProgressPanel(ctk.CTkFrame):
         
         # Percentage label
         self.percent_label = ctk.CTkLabel(
-            self,
-            text="0%",
+            self, text="0%",
             font=ctk.CTkFont(size=18, weight="bold")
         )
         self.percent_label.pack(pady=(0, 10))
         
-        # Stage checkpoints
+        # Stage checkpoints in 2 columns
         self.stages_frame = ctk.CTkFrame(self, fg_color='transparent')
         self.stages_frame.pack(fill='x', padx=10, pady=5)
         
-        self.stage_labels = {}
-        self.stage_checks = {}
+        self.stage_widgets = {}  # stage_id -> (check_label, text_label)
         
-        for i, (stage_id, stage_name) in enumerate(self.STAGE_LABELS):
+        for i, (stage_id, stage_name) in enumerate(self.STAGES):
             row = i // 2
             col = i % 2
             
             frame = ctk.CTkFrame(self.stages_frame, fg_color='transparent')
             frame.grid(row=row, column=col, sticky='w', padx=5, pady=2)
             
-            check_var = ctk.StringVar(value="○")
-            check_label = ctk.CTkLabel(
-                frame,
-                textvariable=check_var,
-                width=20,
-                font=ctk.CTkFont(size=12)
-            )
+            check_label = ctk.CTkLabel(frame, text="○", width=20, 
+                                       font=ctk.CTkFont(size=12))
             check_label.pack(side='left')
             
-            text_label = ctk.CTkLabel(
-                frame,
-                text=stage_name,
-                font=ctk.CTkFont(size=11),
-                text_color='#666666',
-                anchor='w'
-            )
+            text_label = ctk.CTkLabel(frame, text=stage_name,
+                                      font=ctk.CTkFont(size=11),
+                                      text_color='#666666', anchor='w')
             text_label.pack(side='left', padx=5)
             
-            self.stage_checks[stage_id] = check_var
-            self.stage_labels[stage_id] = text_label
+            self.stage_widgets[stage_id] = (check_label, text_label)
         
         self.stages_frame.columnconfigure(0, weight=1)
         self.stages_frame.columnconfigure(1, weight=1)
+        
+        self._stage_order = [s[0] for s in self.STAGES]
     
     def reset(self):
         """Reset all progress indicators."""
@@ -315,15 +340,16 @@ class ProgressPanel(ctk.CTkFrame):
         self.status_label.configure(text="Ready to process")
         self.time_label.configure(text="")
         
-        for stage_id in self.stage_checks:
-            self.stage_checks[stage_id].set("○")
-            self.stage_labels[stage_id].configure(text_color='#666666')
+        for stage_id, (check_lbl, text_lbl) in self.stage_widgets.items():
+            check_lbl.configure(text="○")
+            text_lbl.configure(text_color='#666666')
     
     def update_progress(self, info: ProgressInfo):
         """Update progress display from ProgressInfo."""
-        # Update progress bar and percentage
+        # Update progress bar
         self.progress_bar.set(info.overall_progress)
-        self.percent_label.configure(text=f"{info.overall_progress * 100:.0f}%")
+        percent = int(info.overall_progress * 100)
+        self.percent_label.configure(text=f"{percent}%")
         
         # Update status
         self.status_label.configure(text=info.stage_description)
@@ -331,34 +357,49 @@ class ProgressPanel(ctk.CTkFrame):
         # Update time estimate
         if info.estimated_remaining > 0:
             if info.estimated_remaining < 60:
-                time_str = f"~{info.estimated_remaining:.0f}s remaining"
-            else:
+                time_str = f"~{int(info.estimated_remaining)}s remaining"
+            elif info.estimated_remaining < 3600:
                 mins = int(info.estimated_remaining // 60)
                 secs = int(info.estimated_remaining % 60)
                 time_str = f"~{mins}m {secs}s remaining"
+            else:
+                hours = int(info.estimated_remaining // 3600)
+                mins = int((info.estimated_remaining % 3600) // 60)
+                time_str = f"~{hours}h {mins}m remaining"
         else:
             elapsed = info.elapsed_time
             if elapsed < 60:
-                time_str = f"{elapsed:.0f}s elapsed"
-            else:
+                time_str = f"{int(elapsed)}s elapsed"
+            elif elapsed < 3600:
                 mins = int(elapsed // 60)
                 secs = int(elapsed % 60)
                 time_str = f"{mins}m {secs}s elapsed"
+            else:
+                hours = int(elapsed // 3600)
+                mins = int((elapsed % 3600) // 60)
+                time_str = f"{hours}h {mins}m elapsed"
         
         self.time_label.configure(text=time_str)
         
         # Update stage checkpoints
-        # Mark current stage
-        current_found = False
-        for stage_id, label in self.stage_labels.items():
-            if stage_id == info.current_stage:
-                self.stage_checks[stage_id].set("⏳")
-                label.configure(text_color='#4a90d9')
-                current_found = True
-            elif not current_found:
-                # Already completed
-                self.stage_checks[stage_id].set("✓")
-                label.configure(text_color='#4CAF50')
+        current_stage = info.current_stage
+        current_idx = self._stage_order.index(current_stage) if current_stage in self._stage_order else -1
+        
+        for i, stage_id in enumerate(self._stage_order):
+            check_lbl, text_lbl = self.stage_widgets[stage_id]
+            
+            if i < current_idx:
+                # Completed
+                check_lbl.configure(text="✓")
+                text_lbl.configure(text_color='#4CAF50')  # Green
+            elif i == current_idx:
+                # In progress
+                check_lbl.configure(text="⏳")
+                text_lbl.configure(text_color='#4a90d9')  # Blue
+            else:
+                # Pending
+                check_lbl.configure(text="○")
+                text_lbl.configure(text_color='#666666')  # Gray
     
     def mark_complete(self):
         """Mark all stages as complete."""
@@ -366,9 +407,13 @@ class ProgressPanel(ctk.CTkFrame):
         self.percent_label.configure(text="100%")
         self.status_label.configure(text="✅ Processing complete!")
         
-        for stage_id in self.stage_checks:
-            self.stage_checks[stage_id].set("✓")
-            self.stage_labels[stage_id].configure(text_color='#4CAF50')
+        for stage_id, (check_lbl, text_lbl) in self.stage_widgets.items():
+            check_lbl.configure(text="✓")
+            text_lbl.configure(text_color='#4CAF50')
+    
+    def mark_error(self, message: str):
+        """Show error state."""
+        self.status_label.configure(text=f"❌ {message}")
 
 
 class SettingsPanel(ctk.CTkFrame):
@@ -379,39 +424,42 @@ class SettingsPanel(ctk.CTkFrame):
         
         self.configure(fg_color='#1e1e2e')
         
-        title = ctk.CTkLabel(self, text="⚙️ Settings", font=ctk.CTkFont(size=14, weight="bold"))
+        title = ctk.CTkLabel(self, text="⚙️ Settings", 
+                             font=ctk.CTkFont(size=14, weight="bold"))
         title.pack(pady=(10, 15), padx=10, anchor='w')
         
         settings_frame = ctk.CTkFrame(self, fg_color='transparent')
         settings_frame.pack(fill='x', padx=10, pady=5)
         
-        # Noise Reduction
-        self._create_slider(settings_frame, "Noise Reduction", "noise_reduction", 0.0, 1.0, 0.65, row=0)
-        
-        # Voice Boost
-        self._create_slider(settings_frame, "Voice Clarity", "voice_boost", 0.0, 6.0, 2.5, row=1)
-        
-        # Volume Boost
-        self._create_slider(settings_frame, "Volume Boost", "volume_boost", 0.0, 10.0, 4.0, row=2)
-        
-        # Target Loudness
-        self._create_slider(settings_frame, "Output Loudness", "loudness", -20.0, -10.0, -14.0, row=3)
+        # Sliders
+        self._create_slider(settings_frame, "Noise Reduction", "noise_reduction", 
+                           0.0, 1.0, 0.65, row=0)
+        self._create_slider(settings_frame, "Voice Clarity", "voice_boost", 
+                           0.0, 6.0, 2.5, row=1)
+        self._create_slider(settings_frame, "Volume Boost", "volume_boost", 
+                           0.0, 10.0, 4.0, row=2)
+        self._create_slider(settings_frame, "Output Loudness", "loudness", 
+                           -20.0, -10.0, -14.0, row=3)
         
         # Checkboxes
         self.echo_var = ctk.BooleanVar(value=True)
-        echo_check = ctk.CTkCheckBox(settings_frame, text="Remove echo/reverb", variable=self.echo_var)
+        echo_check = ctk.CTkCheckBox(settings_frame, text="Remove echo/reverb", 
+                                     variable=self.echo_var)
         echo_check.grid(row=4, column=0, columnspan=3, sticky='w', pady=(10, 2))
         
         self.smooth_var = ctk.BooleanVar(value=True)
-        smooth_check = ctk.CTkCheckBox(settings_frame, text="Smooth harsh frequencies", variable=self.smooth_var)
+        smooth_check = ctk.CTkCheckBox(settings_frame, text="Smooth harsh frequencies", 
+                                       variable=self.smooth_var)
         smooth_check.grid(row=5, column=0, columnspan=3, sticky='w', pady=2)
         
         self.deess_var = ctk.BooleanVar(value=True)
-        deess_check = ctk.CTkCheckBox(settings_frame, text="Reduce sibilance (s/sh sounds)", variable=self.deess_var)
+        deess_check = ctk.CTkCheckBox(settings_frame, text="Reduce sibilance (s/sh sounds)", 
+                                      variable=self.deess_var)
         deess_check.grid(row=6, column=0, columnspan=3, sticky='w', pady=2)
         
         self.compress_var = ctk.BooleanVar(value=True)
-        compress_check = ctk.CTkCheckBox(settings_frame, text="Balance dynamics", variable=self.compress_var)
+        compress_check = ctk.CTkCheckBox(settings_frame, text="Balance dynamics", 
+                                         variable=self.compress_var)
         compress_check.grid(row=7, column=0, columnspan=3, sticky='w', pady=2)
     
     def _create_slider(self, parent, label: str, attr: str, 
@@ -469,8 +517,8 @@ class AcoustixTunerApp(ctk.CTk):
         super().__init__()
         
         self.title("🎧 Acoustix Tuner - Studio Quality Audio")
-        self.geometry("950x750")
-        self.minsize(850, 650)
+        self.geometry("950x780")
+        self.minsize(850, 700)
         
         self.input_file: Optional[str] = None
         self.processor: Optional[AudioProcessor] = None
@@ -479,10 +527,16 @@ class AcoustixTunerApp(ctk.CTk):
         self.sample_rate: int = 44100
         self.duration: float = 0.0
         
+        # Queue for thread-safe waveform updates
+        self.waveform_queue: queue.Queue = queue.Queue()
+        
         if not check_ffmpeg():
             self.after(100, self._show_ffmpeg_warning)
         
         self._create_ui()
+        
+        # Start waveform update checker
+        self._check_waveform_updates()
     
     def _show_ffmpeg_warning(self):
         messagebox.showwarning(
@@ -494,6 +548,18 @@ class AcoustixTunerApp(ctk.CTk):
             "• Linux: sudo apt install ffmpeg"
         )
     
+    def _check_waveform_updates(self):
+        """Check for waveform updates from processing thread."""
+        try:
+            while True:
+                audio = self.waveform_queue.get_nowait()
+                self.waveform.update_waveform(audio)
+        except queue.Empty:
+            pass
+        
+        # Schedule next check
+        self.after(500, self._check_waveform_updates)
+    
     def _create_ui(self):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
@@ -503,12 +569,12 @@ class AcoustixTunerApp(ctk.CTk):
         header.grid(row=0, column=0, sticky='ew')
         
         title_label = ctk.CTkLabel(header, text="🎧 Acoustix Tuner",
-                                    font=ctk.CTkFont(size=24, weight="bold"))
+                                   font=ctk.CTkFont(size=24, weight="bold"))
         title_label.pack(pady=15)
         
         subtitle = ctk.CTkLabel(header,
-                                 text="Studio-quality audio enhancement • Crystal clear voice • No harshness",
-                                 font=ctk.CTkFont(size=12), text_color='#888888')
+                                text="Studio-quality audio • Crystal clear voice • No harshness",
+                                font=ctk.CTkFont(size=12), text_color='#888888')
         subtitle.pack(pady=(0, 15))
         
         # File Selection
@@ -516,22 +582,25 @@ class AcoustixTunerApp(ctk.CTk):
         file_frame.grid(row=1, column=0, sticky='ew', padx=20, pady=10)
         file_frame.grid_columnconfigure(1, weight=1)
         
-        ctk.CTkLabel(file_frame, text="Input Video:", width=100, anchor='w').grid(row=0, column=0, padx=10, pady=10)
+        ctk.CTkLabel(file_frame, text="Input Video:", width=100, anchor='w').grid(
+            row=0, column=0, padx=10, pady=10)
         self.input_entry = ctk.CTkEntry(file_frame, placeholder_text="Select a video file...")
         self.input_entry.grid(row=0, column=1, sticky='ew', padx=5, pady=10)
         
-        browse_btn = ctk.CTkButton(file_frame, text="Browse", width=80, command=self._browse_input)
+        browse_btn = ctk.CTkButton(file_frame, text="Browse", width=80, 
+                                   command=self._browse_input)
         browse_btn.grid(row=0, column=2, padx=10, pady=10)
         
         # Tag entry
-        ctk.CTkLabel(file_frame, text="Output Tag:", width=100, anchor='w').grid(row=1, column=0, padx=10, pady=10)
-        self.tag_entry = ctk.CTkEntry(file_frame, placeholder_text="enhanced")
-        self.tag_entry.insert(0, "enhanced")
+        ctk.CTkLabel(file_frame, text="Output Tag:", width=100, anchor='w').grid(
+            row=1, column=0, padx=10, pady=10)
+        self.tag_entry = ctk.CTkEntry(file_frame, placeholder_text="acoustix")
+        self.tag_entry.insert(0, "acoustix")
         self.tag_entry.grid(row=1, column=1, sticky='ew', padx=5, pady=10)
         
-        # Output preview
-        self.output_preview = ctk.CTkLabel(file_frame, text="Output: [tag]_001_filename.mp4",
-                                            text_color='#666666', anchor='w')
+        self.output_preview = ctk.CTkLabel(file_frame, 
+                                           text="→ acoustix_001_filename.mp4",
+                                           text_color='#666666', anchor='w')
         self.output_preview.grid(row=1, column=2, padx=10, pady=10)
         
         # Main Content
@@ -547,11 +616,11 @@ class AcoustixTunerApp(ctk.CTk):
         left_panel.grid_rowconfigure(1, weight=1)
         left_panel.grid_columnconfigure(0, weight=1)
         
-        waveform_label = ctk.CTkLabel(left_panel, text="📊 Audio Waveform",
-                                       font=ctk.CTkFont(size=12, weight="bold"), anchor='w')
+        waveform_label = ctk.CTkLabel(left_panel, text="📊 Audio Waveform (updates during processing)",
+                                      font=ctk.CTkFont(size=12, weight="bold"), anchor='w')
         waveform_label.grid(row=0, column=0, sticky='w', padx=10, pady=(10, 5))
         
-        self.waveform = WaveformCanvas(left_panel, height=120)
+        self.waveform = WaveformCanvas(left_panel, height=140)
         self.waveform.grid(row=1, column=0, sticky='nsew', padx=10, pady=5)
         
         # Selection info
@@ -559,10 +628,12 @@ class AcoustixTunerApp(ctk.CTk):
         selection_frame.grid(row=2, column=0, sticky='ew', padx=10, pady=5)
         
         ctk.CTkLabel(selection_frame, text="Selection:").pack(side='left')
-        self.selection_label = ctk.CTkLabel(selection_frame, text="Full video", text_color='#4a90d9')
+        self.selection_label = ctk.CTkLabel(selection_frame, text="Full video", 
+                                            text_color='#4a90d9')
         self.selection_label.pack(side='left', padx=10)
         
-        reset_btn = ctk.CTkButton(selection_frame, text="Reset", width=60, command=self._reset_selection)
+        reset_btn = ctk.CTkButton(selection_frame, text="Reset", width=60, 
+                                  command=self._reset_selection)
         reset_btn.pack(side='right')
         
         # Presets
@@ -577,7 +648,7 @@ class AcoustixTunerApp(ctk.CTk):
             ("aggressive", "💪 Max Clarity")
         ]:
             btn = ctk.CTkButton(preset_frame, text=preset_label, width=90,
-                                command=lambda p=preset_name: self._apply_preset(p))
+                               command=lambda p=preset_name: self._apply_preset(p))
             btn.pack(side='left', padx=3)
         
         # Progress panel
@@ -600,13 +671,14 @@ class AcoustixTunerApp(ctk.CTk):
         button_frame.pack(side='right')
         
         self.cancel_btn = ctk.CTkButton(button_frame, text="Cancel", width=100,
-                                         fg_color='#c0392b', hover_color='#e74c3c',
-                                         state='disabled', command=self._cancel_processing)
+                                        fg_color='#c0392b', hover_color='#e74c3c',
+                                        state='disabled', command=self._cancel_processing)
         self.cancel_btn.pack(side='left', padx=5)
         
-        self.process_btn = ctk.CTkButton(button_frame, text="🚀 Enhance Audio", width=160, height=45,
-                                          font=ctk.CTkFont(size=15, weight="bold"),
-                                          command=self._start_processing)
+        self.process_btn = ctk.CTkButton(button_frame, text="🚀 Enhance Audio", 
+                                         width=160, height=45,
+                                         font=ctk.CTkFont(size=15, weight="bold"),
+                                         command=self._start_processing)
         self.process_btn.pack(side='left', padx=5)
     
     def _browse_input(self):
@@ -615,15 +687,15 @@ class AcoustixTunerApp(ctk.CTk):
             ("All files", "*.*")
         ]
         
-        filepath = filedialog.askopenfilename(title="Select Video File", filetypes=filetypes)
+        filepath = filedialog.askopenfilename(title="Select Video File", 
+                                              filetypes=filetypes)
         
         if filepath:
             self.input_file = filepath
             self.input_entry.delete(0, 'end')
             self.input_entry.insert(0, filepath)
             
-            # Update output preview
-            tag = self.tag_entry.get().strip() or "enhanced"
+            tag = self.tag_entry.get().strip() or "acoustix"
             preview_name = AudioProcessor.generate_output_filename(filepath, tag=tag)
             self.output_preview.configure(text=f"→ {Path(preview_name).name}")
             
@@ -631,6 +703,7 @@ class AcoustixTunerApp(ctk.CTk):
     
     def _load_audio_preview(self, video_path: str):
         self.progress_panel.status_label.configure(text="Loading preview...")
+        self.waveform.clear()
         
         def load_thread():
             try:
@@ -658,13 +731,13 @@ class AcoustixTunerApp(ctk.CTk):
                 except:
                     pass
                     
-            except Exception as e:
-                self.after(0, lambda: self._on_load_error(str(e)))
+            except Exception as err:
+                self.after(0, lambda: self._on_load_error(str(err)))
         
         threading.Thread(target=load_thread, daemon=True).start()
     
     def _on_audio_loaded(self, audio: np.ndarray, sample_rate: int):
-        self.waveform.load_waveform(audio, sample_rate, self.duration)
+        self.waveform.load_waveform(audio, sample_rate, self.duration, is_enhanced=False)
         self._update_selection_label()
         
         duration_str = self._format_time(self.duration)
@@ -676,9 +749,15 @@ class AcoustixTunerApp(ctk.CTk):
         self.waveform.clear()
     
     def _format_time(self, seconds: float) -> str:
-        minutes = int(seconds // 60)
-        secs = int(seconds % 60)
-        return f"{minutes}:{secs:02d}"
+        if seconds >= 3600:
+            hours = int(seconds // 3600)
+            mins = int((seconds % 3600) // 60)
+            secs = int(seconds % 60)
+            return f"{hours}:{mins:02d}:{secs:02d}"
+        else:
+            minutes = int(seconds // 60)
+            secs = int(seconds % 60)
+            return f"{minutes}:{secs:02d}"
     
     def _update_selection_label(self):
         start, end = self.waveform.get_selection()
@@ -700,7 +779,9 @@ class AcoustixTunerApp(ctk.CTk):
     
     def _apply_preset(self, preset: str):
         self.settings_panel.set_preset(preset)
-        self.progress_panel.status_label.configure(text=f"Applied {preset} preset")
+        preset_names = {"gentle": "Gentle", "standard": "Studio", "aggressive": "Max Clarity"}
+        self.progress_panel.status_label.configure(
+            text=f"Applied {preset_names.get(preset, preset)} preset")
     
     def _start_processing(self):
         input_path = self.input_entry.get().strip()
@@ -716,15 +797,27 @@ class AcoustixTunerApp(ctk.CTk):
         settings = self.settings_panel.get_settings()
         start_time, end_time = self.waveform.get_selection()
         use_selection = self.waveform.has_selection
-        tag = self.tag_entry.get().strip() or "enhanced"
+        tag = self.tag_entry.get().strip() or "acoustix"
         
         # Disable UI
         self.process_btn.configure(state='disabled')
         self.cancel_btn.configure(state='normal')
         self.progress_panel.reset()
         
+        # Reset waveform to original
+        if self.audio_data is not None:
+            self.waveform.load_waveform(self.audio_data, self.sample_rate, 
+                                        self.duration, is_enhanced=False)
+        
         # Create processor
         self.processor = AudioProcessor(settings)
+        
+        def waveform_callback(audio: np.ndarray):
+            """Called from processing thread to update waveform."""
+            try:
+                self.waveform_queue.put_nowait(audio)
+            except:
+                pass
         
         def process_thread():
             try:
@@ -737,23 +830,25 @@ class AcoustixTunerApp(ctk.CTk):
                         progress_callback=progress_callback,
                         start_time=start_time,
                         end_time=end_time,
-                        tag=tag
+                        tag=tag,
+                        waveform_callback=waveform_callback
                     )
                 else:
                     output_path = self.processor.process_video(
                         input_path,
                         progress_callback=progress_callback,
-                        tag=tag
+                        tag=tag,
+                        waveform_callback=waveform_callback
                     )
                 
                 self.after(0, lambda: self._on_complete(output_path))
                 
             except ProcessingCancelled:
                 self.after(0, self._on_cancelled)
-            except FFmpegNotFound as e:
-                self.after(0, lambda: self._on_error(str(e)))
-            except Exception as e:
-                self.after(0, lambda: self._on_error(str(e)))
+            except FFmpegNotFound as err:
+                self.after(0, lambda: self._on_error(str(err)))
+            except Exception as err:
+                self.after(0, lambda: self._on_error(str(err)))
         
         self.processing_thread = threading.Thread(target=process_thread, daemon=True)
         self.processing_thread.start()
@@ -769,9 +864,9 @@ class AcoustixTunerApp(ctk.CTk):
         self.progress_panel.mark_complete()
         
         if messagebox.askyesno("Complete", 
-                               f"Audio enhancement complete!\n\n"
-                               f"Output: {Path(output_path).name}\n\n"
-                               f"Open containing folder?"):
+                              f"Audio enhancement complete!\n\n"
+                              f"Output: {Path(output_path).name}\n\n"
+                              f"Open containing folder?"):
             folder = os.path.dirname(output_path)
             if os.name == 'nt':
                 os.startfile(folder)
@@ -783,13 +878,22 @@ class AcoustixTunerApp(ctk.CTk):
         self.cancel_btn.configure(state='disabled')
         self.progress_panel.reset()
         self.progress_panel.status_label.configure(text="Processing cancelled")
+        
+        # Restore original waveform
+        if self.audio_data is not None:
+            self.waveform.load_waveform(self.audio_data, self.sample_rate,
+                                        self.duration, is_enhanced=False)
     
     def _on_error(self, error: str):
         self.process_btn.configure(state='normal')
         self.cancel_btn.configure(state='disabled')
-        self.progress_panel.reset()
-        self.progress_panel.status_label.configure(text=f"Error: {error}")
+        self.progress_panel.mark_error(error)
         messagebox.showerror("Processing Error", f"An error occurred:\n\n{error}")
+        
+        # Restore original waveform
+        if self.audio_data is not None:
+            self.waveform.load_waveform(self.audio_data, self.sample_rate,
+                                        self.duration, is_enhanced=False)
 
 
 def main():

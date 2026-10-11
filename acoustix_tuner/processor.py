@@ -18,6 +18,7 @@ import re
 import subprocess
 import tempfile
 import time
+import threading
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple, List
 from pathlib import Path
@@ -27,6 +28,17 @@ import noisereduce as nr
 from scipy import signal
 from scipy.ndimage import uniform_filter1d, median_filter
 import soundfile as sf
+
+# Debug logging flag and interval
+DEBUG_LOG_ENABLED = True
+DEBUG_LOG_INTERVAL = 5  # seconds
+
+
+def debug_log(message: str):
+    """Print debug message with timestamp."""
+    if DEBUG_LOG_ENABLED:
+        timestamp = time.strftime("%H:%M:%S")
+        print(f"[DEBUG {timestamp}] {message}")
 
 
 @dataclass
@@ -436,11 +448,14 @@ class AudioProcessor:
             Output file path
         """
         self.reset()
+        debug_log(f"Starting processing: {input_path}")
         
         if output_path is None:
             output_path = self.generate_output_filename(input_path, tag=tag)
+        debug_log(f"Output will be: {output_path}")
         
         def report(progress: float, stage: str):
+            debug_log(f"Progress: {progress:.0f}% - {stage}")
             if progress_callback:
                 progress_callback(progress, stage)
         
@@ -454,64 +469,104 @@ class AudioProcessor:
             # Trim if needed
             if start_time is not None and end_time is not None:
                 report(0, "Trimming video...")
+                debug_log(f"Trimming from {start_time}s to {end_time}s")
                 if not self.trim_video(input_path, video_trimmed, start_time, end_time):
                     raise ProcessingError("Trim failed")
                 video_src = video_trimmed
+                debug_log("Trim complete")
             
             # Extract audio
             report(5, "Extracting audio...")
+            debug_log("Extracting audio from video...")
             if not self.extract_audio(video_src, audio_in):
                 raise ProcessingError("Audio extraction failed")
+            debug_log("Audio extraction complete")
             
             self._check_cancelled()
             
             # Load audio
             report(10, "Loading audio...")
+            debug_log("Loading audio file into memory...")
             audio, sr = sf.read(audio_in)
+            debug_log(f"Audio loaded: {len(audio)} samples, {sr}Hz, shape={audio.shape}")
             if len(audio.shape) > 1:
                 audio = np.mean(audio, axis=1)
+                debug_log("Converted stereo to mono")
             audio = audio.astype(np.float32)
             if np.max(np.abs(audio)) > 1.0:
                 audio = audio / 32768.0
+                debug_log("Normalized audio range")
             
             # Processing stages
             report(15, "Reducing noise...")
+            debug_log("Starting noise reduction...")
+            start_t = time.time()
             audio = self.reduce_noise(audio, sr)
+            debug_log(f"Noise reduction took {time.time()-start_t:.1f}s")
             
             report(35, "Removing echo...")
+            debug_log("Starting echo removal...")
+            start_t = time.time()
             audio = self.reduce_echo(audio, sr)
+            debug_log(f"Echo removal took {time.time()-start_t:.1f}s")
             
             report(45, "Enhancing voice...")
+            debug_log("Starting voice enhancement...")
+            start_t = time.time()
             audio = self.enhance_voice_eq(audio, sr)
+            debug_log(f"Voice enhancement took {time.time()-start_t:.1f}s")
             
             report(50, "Smoothing harshness...")
+            debug_log("Starting de-harshing...")
+            start_t = time.time()
             audio = self.apply_deharshing(audio, sr)
+            debug_log(f"De-harshing took {time.time()-start_t:.1f}s")
             
             report(55, "Reducing sibilance...")
+            debug_log("Starting de-essing...")
+            start_t = time.time()
             audio = self.apply_deessing(audio, sr)
+            debug_log(f"De-essing took {time.time()-start_t:.1f}s")
             
             report(60, "Balancing dynamics...")
+            debug_log("Starting compression...")
+            start_t = time.time()
             audio = self.apply_compression(audio, sr)
+            debug_log(f"Compression took {time.time()-start_t:.1f}s")
             
             report(70, "Final polish...")
+            debug_log("Applying final smoothing...")
+            start_t = time.time()
             audio = self.apply_smoothing(audio, sr)
+            debug_log(f"Smoothing took {time.time()-start_t:.1f}s")
             
             report(75, "Normalizing volume...")
+            debug_log("Normalizing volume...")
+            start_t = time.time()
             audio = self.apply_volume_boost(audio)
             audio = self.normalize_loudness(audio)
+            debug_log(f"Volume normalization took {time.time()-start_t:.1f}s")
             
             self._check_cancelled()
             
             # Save processed audio
             report(80, "Saving audio...")
+            debug_log("Writing processed audio to file...")
             sf.write(audio_out, audio, sr)
+            debug_log("Audio file saved")
             
             # Merge back
             report(85, "Creating video...")
+            debug_log("Merging audio back to video...")
+            start_t = time.time()
             if not self.merge_audio_video(video_src, audio_out, output_path):
                 raise ProcessingError("Merge failed")
+            debug_log(f"Merge took {time.time()-start_t:.1f}s")
             
             report(100, "Complete!")
+            debug_log(f"Processing complete! Output: {output_path}")
+        
+        return output_path
         
         return output_path
 

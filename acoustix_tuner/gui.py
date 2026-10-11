@@ -651,7 +651,8 @@ class AcoustixTunerApp(ctk.CTk):
                     pass
                     
             except Exception as e:
-                self.after(0, lambda: self._on_load_error(str(e)))
+                load_error = str(e)
+                self.after(0, lambda err=load_error: self._on_load_error(err))
         
         threading.Thread(target=load_thread, daemon=True).start()
     
@@ -752,9 +753,11 @@ class AcoustixTunerApp(ctk.CTk):
             except ProcessingCancelled:
                 self.after(0, lambda: self._on_cancelled())
             except FFmpegNotFound as e:
-                self.after(0, lambda: self._on_error(str(e)))
+                ffmpeg_error = str(e)
+                self.after(0, lambda err=ffmpeg_error: self._on_error(err))
             except Exception as e:
-                self.after(0, lambda: self._on_error(str(e)))
+                error_msg = str(e)
+                self.after(0, lambda msg=error_msg: self._on_error(msg))
         
         self.processing_thread = threading.Thread(target=process_thread, daemon=True)
         self.processing_thread.start()

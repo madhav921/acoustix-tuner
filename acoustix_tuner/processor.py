@@ -177,25 +177,40 @@ class AudioProcessor:
     
     def extract_audio(self, video_path: str, audio_path: str) -> bool:
         """Extract audio from video - simple blocking call."""
+        debug_log(f"[extract_audio] Extracting from: {video_path}")
+        debug_log(f"[extract_audio] Output to: {audio_path}")
         cmd = ['ffmpeg', '-y', '-i', video_path, '-vn',
                '-acodec', 'pcm_s16le', '-ar', '44100', '-ac', '1', audio_path]
         try:
+            debug_log("[extract_audio] Running FFmpeg...")
             result = subprocess.run(cmd, capture_output=True, text=True,
                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            debug_log(f"[extract_audio] FFmpeg returned: {result.returncode}")
+            if result.returncode != 0:
+                debug_log(f"[extract_audio] FFmpeg stderr: {result.stderr[:500] if result.stderr else 'none'}")
             return result.returncode == 0
         except FileNotFoundError:
+            debug_log("[extract_audio] FFmpeg not found!")
             raise FFmpegNotFound("FFmpeg not found")
     
     def merge_audio_video(self, video_path: str, audio_path: str, output_path: str) -> bool:
         """Merge audio back into video - simple blocking call."""
+        debug_log(f"[merge_audio_video] Video: {video_path}")
+        debug_log(f"[merge_audio_video] Audio: {audio_path}")
+        debug_log(f"[merge_audio_video] Output: {output_path}")
         cmd = ['ffmpeg', '-y', '-i', video_path, '-i', audio_path,
                '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
                '-map', '0:v:0', '-map', '1:a:0', output_path]
         try:
+            debug_log("[merge_audio_video] Running FFmpeg...")
             result = subprocess.run(cmd, capture_output=True, text=True,
                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            debug_log(f"[merge_audio_video] FFmpeg returned: {result.returncode}")
+            if result.returncode != 0:
+                debug_log(f"[merge_audio_video] FFmpeg stderr: {result.stderr[:500] if result.stderr else 'none'}")
             return result.returncode == 0
         except FileNotFoundError:
+            debug_log("[merge_audio_video] FFmpeg not found!")
             raise FFmpegNotFound("FFmpeg not found")
     
     def trim_video(self, input_path: str, output_path: str, start_time: float, end_time: float) -> bool:
@@ -216,58 +231,78 @@ class AudioProcessor:
     def reduce_noise(self, audio: np.ndarray, sr: int) -> np.ndarray:
         """Noise reduction - processes in chunks for long audio."""
         self._check_cancelled()
+        debug_log(f"[reduce_noise] Starting - audio length: {len(audio)} samples ({len(audio)/sr:.1f}s)")
         
         chunk_size = sr * 60  # 60 second chunks
         
         if len(audio) <= chunk_size:
-            return nr.reduce_noise(
+            debug_log("[reduce_noise] Single chunk processing...")
+            result = nr.reduce_noise(
                 y=audio, sr=sr,
                 prop_decrease=self.settings.noise_reduction_strength,
                 stationary=True, n_fft=2048, hop_length=512
             )
+            debug_log("[reduce_noise] Complete")
+            return result
         
         # Process long audio in chunks
+        debug_log(f"[reduce_noise] Processing in chunks of {chunk_size/sr:.0f}s...")
         output = np.zeros_like(audio)
-        for start in range(0, len(audio), chunk_size):
+        total_chunks = (len(audio) + chunk_size - 1) // chunk_size
+        for i, start in enumerate(range(0, len(audio), chunk_size)):
             self._check_cancelled()
             end = min(start + chunk_size, len(audio))
             chunk = audio[start:end]
+            debug_log(f"[reduce_noise] Processing chunk {i+1}/{total_chunks}...")
             processed = nr.reduce_noise(
                 y=chunk, sr=sr,
                 prop_decrease=self.settings.noise_reduction_strength,
                 stationary=True, n_fft=2048, hop_length=512
             )
             output[start:end] = processed[:end-start]
+            debug_log(f"[reduce_noise] Chunk {i+1}/{total_chunks} done")
         
+        debug_log("[reduce_noise] Complete")
         return output
     
     def reduce_echo(self, audio: np.ndarray, sr: int) -> np.ndarray:
         """Echo/reverb reduction using spectral subtraction."""
         self._check_cancelled()
+        debug_log(f"[reduce_echo] Starting - audio length: {len(audio)} samples")
         
         if not self.settings.echo_reduction_enabled:
+            debug_log("[reduce_echo] Skipped (disabled)")
             return audio
         
         n_fft = 2048
         hop = 512
         
+        debug_log("[reduce_echo] Computing STFT...")
         f, t, Zxx = signal.stft(audio, sr, nperseg=n_fft, noverlap=n_fft-hop)
+        debug_log(f"[reduce_echo] STFT shape: {Zxx.shape}")
+        
+        debug_log("[reduce_echo] Computing magnitude and phase...")
         magnitude = np.abs(Zxx)
         phase = np.angle(Zxx)
         
-        # Estimate dry signal using median filter
+        debug_log("[reduce_echo] Applying median filter for dry estimate...")
         dry_estimate = median_filter(magnitude, size=(1, 15))
+        debug_log("[reduce_echo] Median filter done")
         
-        # Reduce reverb
+        debug_log("[reduce_echo] Computing reverb reduction...")
         strength = self.settings.echo_reduction_strength
         reverb_mask = magnitude > dry_estimate
         reduction = np.ones_like(magnitude)
         reduction[reverb_mask] = (dry_estimate[reverb_mask] / (magnitude[reverb_mask] + 1e-10)) ** strength
         reduction = np.clip(reduction, 0.3, 1.0)
         
+        debug_log("[reduce_echo] Applying reduction...")
         magnitude_reduced = magnitude * reduction
         Zxx_reduced = magnitude_reduced * np.exp(1j * phase)
+        
+        debug_log("[reduce_echo] Computing inverse STFT...")
         _, audio_out = signal.istft(Zxx_reduced, sr, nperseg=n_fft, noverlap=n_fft-hop)
+        debug_log("[reduce_echo] Inverse STFT done")
         
         # Match length
         if len(audio_out) != len(audio):
@@ -276,24 +311,29 @@ class AudioProcessor:
             else:
                 audio_out = np.pad(audio_out, (0, len(audio) - len(audio_out)))
         
+        debug_log("[reduce_echo] Complete")
         return audio_out
     
     def enhance_voice_eq(self, audio: np.ndarray, sr: int) -> np.ndarray:
         """Voice enhancement EQ - gentle and smooth."""
         self._check_cancelled()
+        debug_log(f"[enhance_voice_eq] Starting - audio length: {len(audio)} samples")
         
         nyquist = sr / 2
         
         # High-pass filter (remove rumble)
         hp_freq = self.settings.bass_cut_freq / nyquist
         if hp_freq < 0.99:
+            debug_log(f"[enhance_voice_eq] Applying high-pass filter at {self.settings.bass_cut_freq}Hz...")
             b_hp, a_hp = signal.butter(3, hp_freq, btype='high')
             audio = signal.filtfilt(b_hp, a_hp, audio)
+            debug_log("[enhance_voice_eq] High-pass done")
         
         # Presence boost
         if self.settings.voice_boost_db > 0:
             presence_freq = self.settings.presence_freq / nyquist
             if presence_freq < 0.99:
+                debug_log(f"[enhance_voice_eq] Applying presence boost at {self.settings.presence_freq}Hz...")
                 Q = 0.8
                 gain = 10 ** (self.settings.voice_boost_db / 40)
                 w0 = 2 * np.pi * presence_freq
@@ -305,124 +345,161 @@ class AudioProcessor:
                 b = np.array([b0/a0, b1/a0, b2/a0])
                 a = np.array([1, a1/a0, a2/a0])
                 audio = signal.filtfilt(b, a, audio)
+                debug_log("[enhance_voice_eq] Presence boost done")
         
+        debug_log("[enhance_voice_eq] Complete")
         return audio
     
     def apply_deharshing(self, audio: np.ndarray, sr: int) -> np.ndarray:
         """Reduce harsh high frequencies."""
         self._check_cancelled()
+        debug_log(f"[apply_deharshing] Starting - audio length: {len(audio)} samples")
         
         if not self.settings.deharshing_enabled:
+            debug_log("[apply_deharshing] Skipped (disabled)")
             return audio
         
         nyquist = sr / 2
         harsh_freq = self.settings.harsh_freq_start / nyquist
         
         if harsh_freq < 0.99:
+            debug_log(f"[apply_deharshing] Filtering harsh frequencies above {self.settings.harsh_freq_start}Hz...")
             b_hp, a_hp = signal.butter(2, harsh_freq, btype='high')
             harsh_content = signal.filtfilt(b_hp, a_hp, audio)
             audio = audio - harsh_content * self.settings.deharshing_amount
+            debug_log("[apply_deharshing] Done")
         
+        debug_log("[apply_deharshing] Complete")
         return audio
     
     def apply_deessing(self, audio: np.ndarray, sr: int) -> np.ndarray:
         """De-essing - reduce sibilance."""
         self._check_cancelled()
+        debug_log(f"[apply_deessing] Starting - audio length: {len(audio)} samples")
         
         if not self.settings.deess_enabled:
+            debug_log("[apply_deessing] Skipped (disabled)")
             return audio
         
         nyquist = sr / 2
         deess_freq = self.settings.deess_frequency / nyquist
         
         if deess_freq >= 0.99:
+            debug_log("[apply_deessing] Skipped (freq too high)")
             return audio
         
+        debug_log(f"[apply_deessing] Detecting sibilants at {self.settings.deess_frequency}Hz...")
         low = max(deess_freq * 0.75, 0.01)
         high = min(deess_freq * 1.25, 0.99)
         b_bp, a_bp = signal.butter(3, [low, high], btype='band')
         sibilants = signal.filtfilt(b_bp, a_bp, audio)
         
+        debug_log("[apply_deessing] Computing envelope...")
         envelope = np.abs(sibilants)
         envelope = uniform_filter1d(envelope, size=int(sr * 0.015))
         
+        debug_log("[apply_deessing] Applying gain reduction...")
         threshold = 10 ** (self.settings.deess_threshold_db / 20)
         gain_reduction = np.ones_like(audio)
         above = envelope > threshold
         gain_reduction[above] = (threshold / (envelope[above] + 1e-10)) ** 0.5
         gain_reduction = np.clip(gain_reduction, 0.5, 1.0)
         
+        debug_log("[apply_deessing] Complete")
         return audio - sibilants + sibilants * gain_reduction
     
     def apply_compression(self, audio: np.ndarray, sr: int) -> np.ndarray:
         """Compression - VECTORIZED (fast)."""
         self._check_cancelled()
+        debug_log(f"[apply_compression] Starting - audio length: {len(audio)} samples")
         
         if not self.settings.compression_enabled:
+            debug_log("[apply_compression] Skipped (disabled)")
             return audio
         
         threshold = 10 ** (self.settings.compression_threshold_db / 20)
         ratio = self.settings.compression_ratio
         
-        # Fast RMS envelope
+        debug_log("[apply_compression] Computing RMS envelope...")
         window_size = int(sr * 0.02)
         kernel = np.ones(window_size) / window_size
         envelope = np.sqrt(np.convolve(audio ** 2, kernel, mode='same'))
         envelope = uniform_filter1d(envelope, size=int(sr * 0.08))
         
-        # Vectorized gain calculation
+        debug_log("[apply_compression] Computing gain reduction...")
         gain = np.ones_like(audio)
         above = envelope > threshold
         gain[above] = (threshold + (envelope[above] - threshold) / ratio) / (envelope[above] + 1e-10)
         gain = np.clip(gain, 0.1, 1.0)
         gain = uniform_filter1d(gain, size=int(sr * 0.005))
         
+        debug_log("[apply_compression] Applying compression...")
         compressed = audio * gain
         makeup = 1.0 + (1.0 - 1.0/ratio) * 0.5
+        
+        debug_log("[apply_compression] Complete")
         return compressed * makeup
     
     def apply_smoothing(self, audio: np.ndarray, sr: int) -> np.ndarray:
         """Final smoothing pass."""
         self._check_cancelled()
+        debug_log(f"[apply_smoothing] Starting - audio length: {len(audio)} samples")
         
         if not self.settings.smoothing_enabled:
+            debug_log("[apply_smoothing] Skipped (disabled)")
             return audio
         
         nyquist = sr / 2
         cutoff = 15000 / nyquist
         
         if cutoff < 0.99:
+            debug_log("[apply_smoothing] Applying low-pass filter at 15kHz...")
             b, a = signal.butter(1, cutoff, btype='low')
             smoothed = signal.filtfilt(b, a, audio)
             audio = audio * (1 - self.settings.smoothing_strength) + smoothed * self.settings.smoothing_strength
+            debug_log("[apply_smoothing] Low-pass done")
         
-        return audio - np.mean(audio)
+        debug_log("[apply_smoothing] Removing DC offset...")
+        result = audio - np.mean(audio)
+        debug_log("[apply_smoothing] Complete")
+        return result
     
     def apply_volume_boost(self, audio: np.ndarray) -> np.ndarray:
         """Volume boost with soft saturation."""
         self._check_cancelled()
+        debug_log(f"[apply_volume_boost] Starting - gain: {self.settings.volume_gain_db}dB")
         
         gain = 10 ** (self.settings.volume_gain_db / 20)
         boosted = audio * gain
-        return np.tanh(boosted / 0.9 * 0.8) * 0.9 / 0.8
+        result = np.tanh(boosted / 0.9 * 0.8) * 0.9 / 0.8
+        
+        debug_log("[apply_volume_boost] Complete")
+        return result
     
     def normalize_loudness(self, audio: np.ndarray) -> np.ndarray:
         """Loudness normalization."""
         self._check_cancelled()
+        debug_log(f"[normalize_loudness] Starting - target: {self.settings.target_loudness_db}dB")
         
         non_silent = np.abs(audio) > 0.001
         if not np.any(non_silent):
+            debug_log("[normalize_loudness] All silent, skipping")
             return audio
         
         rms = np.sqrt(np.mean(audio[non_silent] ** 2))
         current_db = 20 * np.log10(rms + 1e-10)
+        debug_log(f"[normalize_loudness] Current RMS: {current_db:.1f}dB")
+        
         gain_db = self.settings.target_loudness_db - current_db
         normalized = audio * (10 ** (gain_db / 20))
         
         peak = np.max(np.abs(normalized))
+        debug_log(f"[normalize_loudness] Peak: {peak:.3f}")
         if peak > 0.95:
             normalized = normalized * (0.95 / peak)
+            debug_log("[normalize_loudness] Applied peak limiting")
         
+        debug_log("[normalize_loudness] Complete")
         return normalized
     
     # =========================================================================

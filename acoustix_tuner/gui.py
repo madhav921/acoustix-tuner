@@ -274,8 +274,8 @@ class WaveformCanvas(ctk.CTkCanvas):
         self._draw()
 
 
-class SettingsPanel(ctk.CTkFrame):
-    """Advanced settings panel."""
+class SettingsPanel(ctk.CTkScrollableFrame):
+    """Advanced settings panel with scrolling support."""
     
     def __init__(self, master, **kwargs):
         super().__init__(master, **kwargs)

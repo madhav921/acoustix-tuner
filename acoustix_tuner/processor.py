@@ -141,25 +141,37 @@ class AudioProcessor:
     @staticmethod
     def generate_output_filename(input_path: str, output_dir: Optional[str] = None, 
                                   tag: str = "acoustix") -> str:
-        """Generate output filename with tag and counter."""
+        """
+        Generate output filename with tag and smart counter.
+        
+        Format: acoustix-XXX-originalfilename.ext
+        
+        The counter (XXX) is the smallest positive integer that doesn't exist
+        for the same original filename in the output directory.
+        """
         input_path = Path(input_path)
         out_dir = Path(output_dir) if output_dir else input_path.parent
+        original_stem = input_path.stem
+        ext = input_path.suffix
         
-        pattern = re.compile(rf"^{re.escape(tag)}_(\d+)_.*$")
-        existing = set()
+        # Pattern to match: acoustix-XXX-{original_stem}.ext
+        # We need to find counters used for THIS specific filename
+        pattern = re.compile(rf"^{re.escape(tag)}-(\d+)-{re.escape(original_stem)}{re.escape(ext)}$")
+        existing_counters = set()
         
         if out_dir.exists():
             for f in out_dir.iterdir():
                 if f.is_file():
                     m = pattern.match(f.name)
                     if m:
-                        existing.add(int(m.group(1)))
+                        existing_counters.add(int(m.group(1)))
         
+        # Find the smallest positive integer not in existing_counters
         counter = 1
-        while counter in existing:
+        while counter in existing_counters:
             counter += 1
         
-        return str(out_dir / f"{tag}_{counter:03d}_{input_path.stem}{input_path.suffix}")
+        return str(out_dir / f"{tag}-{counter:03d}-{original_stem}{ext}")
     
     # =========================================================================
     # FFmpeg Operations - Simple blocking calls (fast and reliable)

@@ -19,7 +19,7 @@ import numpy as np
 from . import audio_analyzer as analyzer
 from .alignment import match_window
 from .drift_detector import TimelineFit, find_discontinuity, fit_timeline
-from .fingerprint import Consensus, FingerprintSearcher, find_consensus
+from .fingerprint import Anchor, Consensus, FingerprintSearcher, find_consensus
 from .models import (
     Confidence,
     Gap,
@@ -86,12 +86,12 @@ class SyncEngine:
         split = self._split_recording(consensus)
         retried = False
         if not split and not self._trustworthy(consensus):
-            log.info("coarse search unsure; trying more windows")
+            log.info("coarse search unsure; testing the best candidates closely")
             retried = True
-            consensus = self._coarse(searcher, cam, mic, cfg.coarse_windows * 3, check_cancel)
-            split = self._split_recording(consensus)
-            if not split and not self._trustworthy(consensus, strict=True):
+            consensus = self._confirm_candidates(searcher, cam, mic, check_cancel)
+            if consensus is None:
                 return SyncResult(SyncStatus.NO_MATCH, used_retry=True)
+            split = self._split_recording(consensus)
         if split:
             return SyncResult(SyncStatus.DISCONTINUITY, used_retry=retried, warnings=[split])
         progress(0.35)
@@ -121,26 +121,56 @@ class SyncEngine:
                 mic: analyzer.TrackAnalysis, count: int,
                 check_cancel: Check) -> Optional[Consensus]:
         cfg = self.config
+        return find_consensus(
+            self._anchors(searcher, cam, mic, count, cfg.coarse_min_score, check_cancel),
+            cfg.max_drift_ppm)
+
+    def _anchors(self, searcher: FingerprintSearcher, cam: analyzer.TrackAnalysis,
+                 mic: analyzer.TrackAnalysis, count: int, min_score: float,
+                 check_cancel: Check) -> List[Anchor]:
         shortest = min(cam.duration, mic.duration)
-        length = min(cfg.coarse_window_s, max(4.0, shortest / 3))
+        length = min(self.config.coarse_window_s, max(4.0, shortest / 3))
         # Independent windows only: do not slice a short clip into overlapping copies.
         count = max(3, min(count, int(cam.duration / length)))
         windows = searcher.pick_windows(0.0, cam.duration, count, length)
-        return find_consensus(searcher.search(windows, cfg.coarse_min_score, check_cancel),
-                              cfg.max_drift_ppm)
+        return searcher.search(windows, min_score, check_cancel)
 
     @staticmethod
-    def _trustworthy(consensus: Optional[Consensus], strict: bool = False) -> bool:
+    def _trustworthy(consensus: Optional[Consensus]) -> bool:
         """Enough independent windows agree, and nothing else explains them as well."""
         if consensus is None:
             return False
         scores = sorted((a.score for a in consensus.members), reverse=True)
         if len(scores) >= 3 and consensus.rival_support < 0.7:
             return True
-        if len(scores) >= 2 and consensus.rival_support < 0.5 and scores[1] > 9:
-            return True
-        # One unmistakable hit can start the fine search, which must then confirm it.
-        return strict and bool(scores) and scores[0] > 14 and consensus.rival_support < 0.5
+        return len(scores) >= 2 and consensus.rival_support < 0.5 and scores[1] > 9
+
+    def _confirm_candidates(self, searcher: FingerprintSearcher, cam: analyzer.TrackAnalysis,
+                            mic: analyzer.TrackAnalysis,
+                            check_cancel: Check) -> Optional[Consensus]:
+        """
+        For short, noisy or interrupted recordings: collect weaker candidates from more
+        windows, and let the far more selective fine matcher decide between them.
+        """
+        cfg = self.config
+        anchors = self._anchors(searcher, cam, mic, cfg.coarse_windows * 3, 5.0, check_cancel)
+        best: Tuple[int, float, Optional[Consensus]] = (0, 0.0, None)
+        for _ in range(8):
+            group = find_consensus(anchors, cfg.max_drift_ppm)
+            if group is None:
+                break
+            guess = self._line_through(group)
+            centres, length = self._fine_centres(cam, mic, guess, cfg.fine_window_s)
+            hits = self._match_all(cam, mic, centres[::max(1, centres.size // 12)], length, guess,
+                                   cfg.search_margin_s, _noop, check_cancel)
+            fit = fit_timeline(hits, 0.0, cam.duration, cfg)
+            count = int(fit.inliers.sum()) if fit else 0
+            strength = sum(a.score for a in group.members)
+            if count >= 3 and (count, strength) > best[:2]:
+                best = (count, strength, group)
+            members = set(group.members)
+            anchors = [a for a in anchors if a not in members]
+        return best[2]
 
     def _split_recording(self, consensus: Optional[Consensus]) -> Optional[str]:
         """Clear matches elsewhere that agree with each other mean a pause or a cut."""

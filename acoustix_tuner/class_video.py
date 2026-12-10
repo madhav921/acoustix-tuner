@@ -558,7 +558,8 @@ class ClassVideoMaker:
         update(0.15)
         times = [m.video_time for m in sync.matches]
         picks = sorted({round(i) for i in np.linspace(0, len(times) - 1, 12)})
-        window = min(self.engine.config.fine_window_s, max(2.0, video.video_end / 5))
+        # Longer than the matching windows: a weak camera sound still confirms the sync.
+        window = min(self.engine.config.retry_window_s, max(2.0, video.video_end / 5))
         return validator.verify_sound(
             part, info, os.path.join(temp, "final.raw"), camera, voice, sync.time_map,
             [times[i] for i in picks], window, self._job, lambda f: update(0.15 + 0.85 * f))

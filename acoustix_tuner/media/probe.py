@@ -141,13 +141,21 @@ def probe(path: str) -> MediaInfo:
     if info.video and not info.video.duration and not info.duration:
         # Browser recordings often carry no length at all: read the packet times.
         info.video.duration = _scan_duration(path, info.video)
+    elif info.video and "matroska" in info.format_name and info.video.start_time > 0.02:
+        # Matroska may state the end time instead of the length: look at the last packets.
+        near_end = max(0.0, (info.duration or 0.0) - 30.0)
+        info.video.duration = (_scan_duration(path, info.video, near_end)
+                               or _scan_duration(path, info.video))
     log.info("probed %s: %s", path, info)
     return info
 
 
-def _scan_duration(path: str, video: VideoStream) -> Optional[float]:
-    text = _run(path, "-select_streams", str(video.index), "-show_entries", "packet=pts_time",
-                "-of", "csv=p=0")
+def _scan_duration(path: str, video: VideoStream,
+                   from_time: Optional[float] = None) -> Optional[float]:
+    """Length of the picture according to its packets (no decoding)."""
+    interval = ["-read_intervals", f"{from_time:.3f}%"] if from_time else []
+    text = _run(path, *interval, "-select_streams", str(video.index),
+                "-show_entries", "packet=pts_time", "-of", "csv=p=0")
     times = [t for t in (_number(line.strip().strip(",")) for line in text.splitlines())
              if t is not None]
     if not times:

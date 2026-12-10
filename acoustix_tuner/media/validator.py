@@ -20,6 +20,8 @@ from .runner import FFmpegError, Job, run_ffmpeg
 log = logging.getLogger(__name__)
 
 MAX_SYNC_ERROR_S = 0.050
+# Lags are only searched 0.2 s either way, so chance peaks stay near 4 deviations.
+CONFIRM_SCORE = 7.0
 
 
 class VerificationError(ProcessingError):
@@ -114,13 +116,13 @@ def verify_sound(path: str, info: MediaInfo, raw_path: str, camera: np.ndarray,
         job.check()
         with_mic = match_window(out, mic, t, window_s, time_map, 0.2)
         with_cam = match_window(cam, out, t, window_s, TimeMap(), 0.2)
-        if with_mic and with_mic.score > 9:
+        if with_mic and with_mic.score > CONFIRM_SCORE:
             drift = with_mic.audio_time - time_map.to_audio(with_mic.video_time)
             similar_to_camera = match_window(out, cam, t, window_s, TimeMap(), 0.2)
             if abs(drift) < 0.010 and (similar_to_camera is None
                                        or with_mic.score > similar_to_camera.score):
                 from_microphone += 1
-        if with_cam and with_cam.score > 9:
+        if with_cam and with_cam.score > CONFIRM_SCORE:
             errors.append(with_cam.offset)
             report.sync_points.append(f"{t:.1f}s: {with_cam.offset * 1000:+.1f} ms")
     log.info("verification: %d/%d points are microphone sound; sync %s",

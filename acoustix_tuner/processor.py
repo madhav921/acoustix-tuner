@@ -13,6 +13,7 @@ Features:
 - Auto file naming with counter
 """
 
+import collections
 import logging
 import os
 import re
@@ -20,6 +21,7 @@ import subprocess
 import tempfile
 import time
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple, List
 from pathlib import Path
@@ -603,12 +605,15 @@ class AudioProcessor:
                        write: Callable[[np.ndarray], None], sr: int,
                        noise_profile: Optional[np.ndarray] = None,
                        chunk_seconds: float = 30.0, overlap_seconds: float = 1.0,
-                       on_samples: Optional[Callable[[int], None]] = None) -> float:
+                       on_samples: Optional[Callable[[int], None]] = None,
+                       workers: Optional[int] = None) -> float:
         """
         Enhance a recording of any length using a fixed amount of memory.
         
         Chunks overlap and are crossfaded, so there are no clicks at the joins, and
-        exactly as many samples are written as were read.
+        exactly as many samples are written as were read. Several chunks are
+        processed at once on computers with more than one core; they are still
+        written in order.
         
         Args:
             read: read(n) returns up to n frames shaped (frames, channels); fewer
@@ -616,6 +621,7 @@ class AudioProcessor:
             write: receives enhanced frames, same shape, before loudness gain.
             noise_profile: optional mono background noise at the same sample rate.
             on_samples: called with the total number of frames written so far.
+            workers: chunks processed at the same time (default: by CPU count).
         
         Returns:
             The gain that brings the whole recording to the target loudness. It
@@ -623,37 +629,62 @@ class AudioProcessor:
         """
         size, overlap = int(chunk_seconds * sr), int(overlap_seconds * sr)
         fade = np.linspace(0.0, 1.0, overlap, dtype=np.float32)[:, None]
-        window = read(size)
-        tail = None
-        written, loud_sum, loud_count, peak = 0, 0.0, 0, 0.0
+        if workers is None:
+            workers = max(1, min(3, (os.cpu_count() or 2) - 1))
         
-        while len(window):
-            self._check_cancelled()
-            last = len(window) < size
+        def enhance(window: np.ndarray) -> np.ndarray:
             # Very short leftovers are too small for the filters: pad, then cut.
             padded = np.pad(window, ((0, max(0, 4096 - len(window))), (0, 0)))
             out = np.stack([self.enhance_chunk(padded[:, c], sr, noise_profile)
                             for c in range(padded.shape[1])], axis=1)
-            out = out[:len(window)].astype(np.float32)
-            if tail is not None:
-                n = min(overlap, len(out))
-                out[:n] = tail[:n] * (1 - fade[:n]) + out[:n] * fade[:n]
-            if not last:
-                tail = out[-overlap:].copy()
-                out = out[:-overlap]
-            
-            loud = out[np.abs(out) > 0.001]
-            loud_sum += float(np.sum(loud.astype(np.float64) ** 2))
-            loud_count += loud.size
-            if out.size:
-                peak = max(peak, float(np.max(np.abs(out))))
-            write(out)
-            written += len(out)
-            if on_samples:
-                on_samples(written)
-            if last:
-                break
-            window = np.concatenate((window[-overlap:], read(size - overlap)))
+            return out[:len(window)].astype(np.float32)
+        
+        def windows():
+            window = read(size)
+            while len(window):
+                last = len(window) < size
+                yield window, last
+                if last:
+                    return
+                window = np.concatenate((window[-overlap:], read(size - overlap)))
+        
+        tail = None
+        written, loud_sum, loud_count, peak = 0, 0.0, 0, 0.0
+        pending: "collections.deque" = collections.deque()
+        source = windows()
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            try:
+                while True:
+                    while len(pending) <= workers:
+                        item = next(source, None)
+                        if item is None:
+                            break
+                        self._check_cancelled()
+                        pending.append((pool.submit(enhance, item[0]), item[1]))
+                    if not pending:
+                        break
+                    future, last = pending.popleft()
+                    out = future.result()
+                    if tail is not None:
+                        n = min(overlap, len(out))
+                        out[:n] = tail[:n] * (1 - fade[:n]) + out[:n] * fade[:n]
+                    if not last:
+                        tail = out[-overlap:].copy()
+                        out = out[:-overlap]
+                    
+                    loud = out[np.abs(out) > 0.001]
+                    loud_sum += float(np.sum(loud.astype(np.float64) ** 2))
+                    loud_count += loud.size
+                    if out.size:
+                        peak = max(peak, float(np.max(np.abs(out))))
+                    write(out)
+                    written += len(out)
+                    if on_samples:
+                        on_samples(written)
+            except BaseException:
+                self.cancel()       # stop the other chunks quickly
+                pool.shutdown(wait=True, cancel_futures=True)
+                raise
         
         if loud_count == 0:
             return 1.0

@@ -1,0 +1,84 @@
+name: Tests and Windows build
+
+on:
+  push:
+    branches: [main, "feature/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-gpl-7.1.zip
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, python: "3.12"}
+          - {os: ubuntu-latest, python: "3.9"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest $env:FFMPEG_URL -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-dist
+          $bin = (Get-ChildItem ffmpeg-dist -Recurse -Filter ffmpeg.exe).DirectoryName
+          "ACOUSTIX_FFMPEG_DIR=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pip install -e . pytest psutil
+      - run: python -m pytest -q -p no:cacheprovider
+
+  windows-program:
+    name: Windows program and installer
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e . pyinstaller
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Build
+        run: python scripts/build_exe.py --ffmpeg-url ${{ env.FFMPEG_URL }}
+      - name: Self-test the packaged program (no Python, no FFmpeg on PATH)
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Windows\System32;C:\Windows"
+          $p = Start-Process -FilePath "dist\AcoustixTuner\AcoustixTuner.exe" -ArgumentList "--self-test", "$PWD\self-test.txt" -Wait -PassThru
+          Get-Content self-test.txt
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Self-test the installed program
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist -Filter "AcoustixTuner-Setup-*.exe" | Select-Object -First 1
+          Start-Process -FilePath $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait
+          $exe = "$env:LOCALAPPDATA\Programs\Acoustix Tuner\AcoustixTuner.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList "--self-test", "$PWD\installed.txt" -Wait -PassThru
+          Get-Content installed.txt
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AcoustixTuner-Windows-Installer
+          path: dist/AcoustixTuner-Setup-*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AcoustixTuner-Windows-Portable
+          path: dist/AcoustixTuner/

@@ -81,6 +81,7 @@ Changelog = "https://github.com/madhav921/acoustix-tuner/blob/main/CHANGELOG.md"
 [project.scripts]
 acoustix-tuner = "acoustix_tuner.gui:main"
 acoustix-tune = "acoustix_tuner.cli:main"
+acoustix-class-video = "acoustix_tuner.cli_class_video:main"
 
 [project.gui-scripts]
 acoustix-tuner-gui = "acoustix_tuner.gui:main"

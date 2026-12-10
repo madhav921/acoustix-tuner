@@ -31,9 +31,6 @@ from .processor import (
     FFmpegNotFound
 )
 
-# Set appearance
-ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("blue")
 
 
 class WaveformCanvas(ctk.CTkCanvas):
@@ -386,6 +383,8 @@ class AcoustixTunerApp(ctk.CTk):
     """Main application window."""
     
     def __init__(self):
+        ctk.set_appearance_mode("dark")
+        ctk.set_default_color_theme("blue")
         super().__init__()
         
         self.title("🎧 Acoustix Tuner - Audio Enhancement")
@@ -853,7 +852,20 @@ class AcoustixTunerApp(ctk.CTk):
 
 
 def main():
-    """Run the GUI application."""
+    """
+    Run the GUI application.
+    
+    Opens the Class Video Maker. ``--enhancer`` opens the audio enhancement tool.
+    """
+    if "--enhancer" in sys.argv[1:]:
+        enhancer_main()
+    else:
+        from .class_video_gui import main as class_video_main
+        class_video_main()
+
+
+def enhancer_main():
+    """Run the audio enhancement tool (waveform, presets and settings)."""
     app = AcoustixTunerApp()
     app.mainloop()
 

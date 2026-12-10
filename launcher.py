@@ -1,11 +1,13 @@
 """
 Acoustix Tuner - Launcher for PyInstaller
 =========================================
-This script is used as the entry point for the executable.
+Entry point of the Windows program. Accepts the same switches as
+``python -m acoustix_tuner`` (``--enhancer``, ``--self-test``, ``--cli``).
 """
 
-import sys
+import multiprocessing
 import os
+import sys
 
 # Add the package directory to path
 if getattr(sys, 'frozen', False):
@@ -17,8 +19,8 @@ else:
 
 sys.path.insert(0, app_dir)
 
-# Now import and run the GUI
-from acoustix_tuner.gui import main
+from acoustix_tuner.__main__ import main  # noqa: E402
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()
     main()

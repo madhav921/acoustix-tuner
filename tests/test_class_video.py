@@ -431,3 +431,60 @@ def test_describe_time():
     assert [describe_time(s) for s in (1, 45, 60, 185, 900, 3600, 5400)] == [
         "1 second", "45 seconds", "1 minute", "3 minutes 5 seconds", "15 minutes", "1 hour",
         "1 hour 30 minutes"]
+
+
+# ------------------------------------------------------------------- real speech
+
+def _has_flite():
+    import subprocess
+    out = subprocess.run([tools.ffmpeg(), "-hide_banner", "-filters"], capture_output=True)
+    return b" flite " in out.stdout
+
+
+LESSON = (
+    "Good morning everyone. Today we will continue with chapter seven, on the water cycle. "
+    "Water from rivers, lakes and the sea is warmed by the sun and rises into the air as "
+    "vapour. High in the sky it cools and forms clouds. When the drops become heavy they fall "
+    "back as rain, hail or snow. Please write this down in your notebooks. "
+    "Now, can anybody tell me where the rain water goes after it falls? Yes, some of it soaks "
+    "into the ground, and some of it flows back into the rivers. "
+    "Plants also play a part. Their roots take up water, and their leaves give it back to the "
+    "air. We call this transpiration. On a hot afternoon a single large tree can give away "
+    "hundreds of litres. Look at the diagram on page ninety two. The arrows show the path of "
+    "the water. Follow them with your finger, starting from the ocean on the left. "
+    "For homework, please answer questions one to five at the end of the chapter, and draw "
+    "the diagram neatly in your own words. We will check it together on Monday. "
+    "Before we finish, does anybody have a question? No? Very good. See you tomorrow. "
+)
+
+
+@pytest.mark.skipif(not tools.find_tool("ffmpeg") or not _has_flite(),
+                    reason="needs FFmpeg built with the flite speech synthesizer")
+def test_real_speech_through_phone_codecs(tmp_path):
+    """Synthesized human speech, a reverberant noisy camera, AAC on both sides, drift."""
+    from media_factory import run
+    import soundfile as sf
+    text = tmp_path / "lesson.txt"
+    text.write_text(LESSON)
+    voice = tmp_path / "voice.wav"
+    run("-f", "lavfi", "-i", f"flite=textfile='{text.as_posix()}':voice=slt", "-ar", SCENE_RATE,
+        voice)
+    speech, _ = sf.read(voice, dtype="float32")
+    assert speech.size / SCENE_RATE > 50
+    video = make_video(tmp_path / "phone.mp4", speech, snr_db=6)
+    mic = make_mic(tmp_path / "VELOMAX.m4a", speech, offset=7.25, ppm=-85,
+                   codec_args=("-c:a", "aac", "-b:a", "128k"))
+    result = create(video, mic, tmp_path)
+    assert result.sync.drift_detected
+    assert result.sync.drift_ppm == pytest.approx(-85, abs=5)
+    assert_in_sync(result, speech, limit=0.025)
+
+
+def test_window_does_not_shadow_tk_internals():
+    """An attribute named like a Tk method once broke the window on start-up."""
+    import re
+    import customtkinter as ctk
+    source = (Path(class_video.__file__).parent / "class_video_gui.py").read_text(encoding="utf-8")
+    ours = set(re.findall(r"self\.(_\w+)\s*=", source)) | set(re.findall(r"def (_\w+)", source))
+    assert ours & set(dir(ctk.CTk)) - {"__init__"} == set()
+    assert ours & set(dir(ctk.CTkToplevel)) - {"__init__"} == set()

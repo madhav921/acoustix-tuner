@@ -199,6 +199,35 @@ class SyncEngine:
             progress((i + 1) / len(centres))
         return found
 
+    @staticmethod
+    def _sharpest_rate(cam: analyzer.TrackAnalysis, mic: analyzer.TrackAnalysis,
+                       matches: List[MatchWindow], rough: TimelineFit, length: float,
+                       check_cancel: Check) -> TimeMap:
+        """
+        In a short clip drift moves the timeline too little to see at first, yet it
+        still blurs every match. Try a few clock rates and keep the one that makes the
+        matches sharpest. This only improves the measurements; whether drift is
+        corrected is still decided by the timeline fit.
+        """
+        good = [m for m, used in zip(matches, rough.inliers) if used]
+        good = sorted(good, key=lambda m: -m.score)[:6]
+
+        def sharpness(ppm: float) -> float:
+            check_cancel()
+            total = 0.0
+            for m in good:
+                rate = 1.0 + ppm * 1e-6
+                local = TimeMap(m.audio_time - rate * m.video_time, rate)
+                found = match_window(cam, mic, m.video_time, length, local, 0.1)
+                total += found.score if found else 0.0
+            return total
+
+        rates = np.arange(-200.0, 201.0, 25.0)
+        best = float(max(rates, key=sharpness))
+        rate = 1.0 + best * 1e-6
+        offset = float(np.median([m.audio_time - rate * m.video_time for m in good]))
+        return TimeMap(offset, rate)
+
     def _refine(self, cam: analyzer.TrackAnalysis, mic: analyzer.TrackAnalysis,
                 guess: TimeMap, video_start: float, video_end: float, length: float,
                 progress: Progress, check_cancel: Check) -> SyncResult:
@@ -214,6 +243,8 @@ class SyncEngine:
         rough = fit_timeline(first, video_start, video_end, cfg)
         if rough and rough.inliers.sum() >= 3:
             guess = rough.time_map
+            if not rough.drift_detected:
+                guess = self._sharpest_rate(cam, mic, first, rough, length, check_cancel)
         matches = self._match_all(cam, mic, centres, length, guess, cfg.search_margin_s,
                                   lambda f: progress(0.3 + 0.7 * f), check_cancel)
 

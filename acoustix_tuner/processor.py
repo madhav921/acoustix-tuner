@@ -13,6 +13,7 @@ Features:
 - Auto file naming with counter
 """
 
+import logging
 import os
 import re
 import subprocess
@@ -29,13 +30,18 @@ from scipy import signal
 from scipy.ndimage import uniform_filter1d, median_filter
 import soundfile as sf
 
-# Debug logging flag and interval
-DEBUG_LOG_ENABLED = True
-DEBUG_LOG_INTERVAL = 5  # seconds
+from .errors import FFmpegNotFound, ProcessingCancelled, ProcessingError
+from .media.tools import ffmpeg, ffprobe
+
+logger = logging.getLogger(__name__)
+
+# Set ACOUSTIX_DEBUG=1 to also print debug messages to the console
+DEBUG_LOG_ENABLED = bool(os.environ.get("ACOUSTIX_DEBUG"))
 
 
 def debug_log(message: str):
-    """Print debug message with timestamp."""
+    """Log a debug message, and print it with a timestamp when enabled."""
+    logger.debug(message)
     if DEBUG_LOG_ENABLED:
         timestamp = time.strftime("%H:%M:%S")
         print(f"[DEBUG {timestamp}] {message}")
@@ -178,10 +184,11 @@ class AudioProcessor:
     # =========================================================================
     
     def get_video_duration(self, video_path: str) -> float:
-        cmd = ['ffprobe', '-v', 'error', '-show_entries', 'format=duration',
+        cmd = [ffprobe(), '-v', 'error', '-show_entries', 'format=duration',
                '-of', 'default=noprint_wrappers=1:nokey=1', video_path]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True,
+                                   encoding='utf-8', errors='replace',
                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
             return float(result.stdout.strip())
         except:
@@ -191,11 +198,12 @@ class AudioProcessor:
         """Extract audio from video - simple blocking call."""
         debug_log(f"[extract_audio] Extracting from: {video_path}")
         debug_log(f"[extract_audio] Output to: {audio_path}")
-        cmd = ['ffmpeg', '-y', '-i', video_path, '-vn',
+        cmd = [ffmpeg(), '-y', '-i', video_path, '-vn',
                '-acodec', 'pcm_s16le', '-ar', '44100', '-ac', '1', audio_path]
         try:
             debug_log("[extract_audio] Running FFmpeg...")
             result = subprocess.run(cmd, capture_output=True, text=True,
+                                   encoding='utf-8', errors='replace',
                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
             debug_log(f"[extract_audio] FFmpeg returned: {result.returncode}")
             if result.returncode != 0:
@@ -210,12 +218,13 @@ class AudioProcessor:
         debug_log(f"[merge_audio_video] Video: {video_path}")
         debug_log(f"[merge_audio_video] Audio: {audio_path}")
         debug_log(f"[merge_audio_video] Output: {output_path}")
-        cmd = ['ffmpeg', '-y', '-i', video_path, '-i', audio_path,
+        cmd = [ffmpeg(), '-y', '-i', video_path, '-i', audio_path,
                '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
                '-map', '0:v:0', '-map', '1:a:0', output_path]
         try:
             debug_log("[merge_audio_video] Running FFmpeg...")
             result = subprocess.run(cmd, capture_output=True, text=True,
+                                   encoding='utf-8', errors='replace',
                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
             debug_log(f"[merge_audio_video] FFmpeg returned: {result.returncode}")
             if result.returncode != 0:
@@ -227,10 +236,11 @@ class AudioProcessor:
     
     def trim_video(self, input_path: str, output_path: str, start_time: float, end_time: float) -> bool:
         duration = end_time - start_time
-        cmd = ['ffmpeg', '-y', '-ss', str(start_time), '-i', input_path,
+        cmd = [ffmpeg(), '-y', '-ss', str(start_time), '-i', input_path,
                '-t', str(duration), '-c', 'copy', output_path]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True,
+                                   encoding='utf-8', errors='replace',
                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
             return result.returncode == 0
         except:
@@ -240,8 +250,15 @@ class AudioProcessor:
     # Audio Processing - Studio Quality
     # =========================================================================
     
-    def reduce_noise(self, audio: np.ndarray, sr: int) -> np.ndarray:
-        """Noise reduction - processes in chunks for long audio."""
+    def reduce_noise(self, audio: np.ndarray, sr: int,
+                     noise_profile: Optional[np.ndarray] = None) -> np.ndarray:
+        """
+        Noise reduction - processes in chunks for long audio.
+        
+        noise_profile: a short piece of background noise without speech. Without
+        it the noise is estimated from the audio itself, speech included, which
+        also turns down quiet speech.
+        """
         self._check_cancelled()
         debug_log(f"[reduce_noise] Starting - audio length: {len(audio)} samples ({len(audio)/sr:.1f}s)")
         
@@ -250,7 +267,7 @@ class AudioProcessor:
         if len(audio) <= chunk_size:
             debug_log("[reduce_noise] Single chunk processing...")
             result = nr.reduce_noise(
-                y=audio, sr=sr,
+                y=audio, sr=sr, y_noise=noise_profile,
                 prop_decrease=self.settings.noise_reduction_strength,
                 stationary=True, n_fft=2048, hop_length=512
             )
@@ -267,7 +284,7 @@ class AudioProcessor:
             chunk = audio[start:end]
             debug_log(f"[reduce_noise] Processing chunk {i+1}/{total_chunks}...")
             processed = nr.reduce_noise(
-                y=chunk, sr=sr,
+                y=chunk, sr=sr, y_noise=noise_profile,
                 prop_decrease=self.settings.noise_reduction_strength,
                 stationary=True, n_fft=2048, hop_length=512
             )
@@ -526,6 +543,16 @@ class AudioProcessor:
         debug_log("[apply_volume_boost] Complete")
         return result
     
+    def loudness_gain(self, rms: float, peak: float) -> float:
+        """Gain that reaches the target loudness without letting the peak clip."""
+        current_db = 20 * np.log10(rms + 1e-10)
+        gain = 10 ** ((self.settings.target_loudness_db - current_db) / 20)
+        debug_log(f"[loudness_gain] Current RMS: {current_db:.1f}dB, peak: {peak * gain:.3f}")
+        if peak * gain > 0.95:
+            gain = 0.95 / peak
+            debug_log("[loudness_gain] Applied peak limiting")
+        return float(gain)
+    
     def normalize_loudness(self, audio: np.ndarray) -> np.ndarray:
         """Loudness normalization."""
         self._check_cancelled()
@@ -537,20 +564,100 @@ class AudioProcessor:
             return audio
         
         rms = np.sqrt(np.mean(audio[non_silent] ** 2))
-        current_db = 20 * np.log10(rms + 1e-10)
-        debug_log(f"[normalize_loudness] Current RMS: {current_db:.1f}dB")
-        
-        gain_db = self.settings.target_loudness_db - current_db
-        normalized = audio * (10 ** (gain_db / 20))
-        
-        peak = np.max(np.abs(normalized))
-        debug_log(f"[normalize_loudness] Peak: {peak:.3f}")
-        if peak > 0.95:
-            normalized = normalized * (0.95 / peak)
-            debug_log("[normalize_loudness] Applied peak limiting")
+        normalized = audio * self.loudness_gain(rms, np.max(np.abs(audio)))
         
         debug_log("[normalize_loudness] Complete")
         return normalized
+    
+    # =========================================================================
+    # Processing Chain
+    # =========================================================================
+    
+    def enhance_chunk(self, audio: np.ndarray, sr: int,
+                      noise_profile: Optional[np.ndarray] = None,
+                      report: Optional[Callable[[float, str], None]] = None) -> np.ndarray:
+        """Run every enhancement stage except the final loudness normalization."""
+        stages = [
+            (15, "Reducing noise...", lambda a: self.reduce_noise(a, sr, noise_profile)),
+            (35, "Removing echo...", lambda a: self.reduce_echo(a, sr)),
+            (45, "Enhancing voice...", lambda a: self.enhance_voice_eq(a, sr)),
+            (50, "Smoothing harshness...", lambda a: self.apply_deharshing(a, sr)),
+            (55, "Reducing sibilance...", lambda a: self.apply_deessing(a, sr)),
+            (60, "Balancing dynamics...", lambda a: self.apply_compression(a, sr)),
+            (70, "Final polish...", lambda a: self.apply_smoothing(a, sr)),
+            (75, "Normalizing volume...", self.apply_volume_boost),
+        ]
+        for progress, name, stage in stages:
+            if report:
+                report(progress, name)
+            start_t = time.time()
+            audio = stage(audio)
+            debug_log(f"{name} took {time.time() - start_t:.1f}s")
+        return audio
+    
+    def process_audio_data(self, audio: np.ndarray, sr: int) -> np.ndarray:
+        """Enhance a mono array held in memory and return an array of the same length."""
+        return self.normalize_loudness(self.enhance_chunk(audio, sr))
+    
+    def enhance_stream(self, read: Callable[[int], np.ndarray],
+                       write: Callable[[np.ndarray], None], sr: int,
+                       noise_profile: Optional[np.ndarray] = None,
+                       chunk_seconds: float = 30.0, overlap_seconds: float = 1.0,
+                       on_samples: Optional[Callable[[int], None]] = None) -> float:
+        """
+        Enhance a recording of any length using a fixed amount of memory.
+        
+        Chunks overlap and are crossfaded, so there are no clicks at the joins, and
+        exactly as many samples are written as were read.
+        
+        Args:
+            read: read(n) returns up to n frames shaped (frames, channels); fewer
+                than n only at the end of the recording.
+            write: receives enhanced frames, same shape, before loudness gain.
+            noise_profile: optional mono background noise at the same sample rate.
+            on_samples: called with the total number of frames written so far.
+        
+        Returns:
+            The gain that brings the whole recording to the target loudness. It
+            depends on every sample, so the caller applies it when encoding.
+        """
+        size, overlap = int(chunk_seconds * sr), int(overlap_seconds * sr)
+        fade = np.linspace(0.0, 1.0, overlap, dtype=np.float32)[:, None]
+        window = read(size)
+        tail = None
+        written, loud_sum, loud_count, peak = 0, 0.0, 0, 0.0
+        
+        while len(window):
+            self._check_cancelled()
+            last = len(window) < size
+            # Very short leftovers are too small for the filters: pad, then cut.
+            padded = np.pad(window, ((0, max(0, 4096 - len(window))), (0, 0)))
+            out = np.stack([self.enhance_chunk(padded[:, c], sr, noise_profile)
+                            for c in range(padded.shape[1])], axis=1)
+            out = out[:len(window)].astype(np.float32)
+            if tail is not None:
+                n = min(overlap, len(out))
+                out[:n] = tail[:n] * (1 - fade[:n]) + out[:n] * fade[:n]
+            if not last:
+                tail = out[-overlap:].copy()
+                out = out[:-overlap]
+            
+            loud = out[np.abs(out) > 0.001]
+            loud_sum += float(np.sum(loud.astype(np.float64) ** 2))
+            loud_count += loud.size
+            if out.size:
+                peak = max(peak, float(np.max(np.abs(out))))
+            write(out)
+            written += len(out)
+            if on_samples:
+                on_samples(written)
+            if last:
+                break
+            window = np.concatenate((window[-overlap:], read(size - overlap)))
+        
+        if loud_count == 0:
+            return 1.0
+        return self.loudness_gain(np.sqrt(loud_sum / loud_count), peak)
     
     # =========================================================================
     # Main Processing
@@ -625,54 +732,9 @@ class AudioProcessor:
                 debug_log("Normalized audio range")
             
             # Processing stages
-            report(15, "Reducing noise...")
-            debug_log("Starting noise reduction...")
-            start_t = time.time()
-            audio = self.reduce_noise(audio, sr)
-            debug_log(f"Noise reduction took {time.time()-start_t:.1f}s")
-            
-            report(35, "Removing echo...")
-            debug_log("Starting echo removal...")
-            start_t = time.time()
-            audio = self.reduce_echo(audio, sr)
-            debug_log(f"Echo removal took {time.time()-start_t:.1f}s")
-            
-            report(45, "Enhancing voice...")
-            debug_log("Starting voice enhancement...")
-            start_t = time.time()
-            audio = self.enhance_voice_eq(audio, sr)
-            debug_log(f"Voice enhancement took {time.time()-start_t:.1f}s")
-            
-            report(50, "Smoothing harshness...")
-            debug_log("Starting de-harshing...")
-            start_t = time.time()
-            audio = self.apply_deharshing(audio, sr)
-            debug_log(f"De-harshing took {time.time()-start_t:.1f}s")
-            
-            report(55, "Reducing sibilance...")
-            debug_log("Starting de-essing...")
-            start_t = time.time()
-            audio = self.apply_deessing(audio, sr)
-            debug_log(f"De-essing took {time.time()-start_t:.1f}s")
-            
-            report(60, "Balancing dynamics...")
-            debug_log("Starting compression...")
-            start_t = time.time()
-            audio = self.apply_compression(audio, sr)
-            debug_log(f"Compression took {time.time()-start_t:.1f}s")
-            
-            report(70, "Final polish...")
-            debug_log("Applying final smoothing...")
-            start_t = time.time()
-            audio = self.apply_smoothing(audio, sr)
-            debug_log(f"Smoothing took {time.time()-start_t:.1f}s")
-            
+            audio = self.enhance_chunk(audio, sr, report=report)
             report(75, "Normalizing volume...")
-            debug_log("Normalizing volume...")
-            start_t = time.time()
-            audio = self.apply_volume_boost(audio)
             audio = self.normalize_loudness(audio)
-            debug_log(f"Volume normalization took {time.time()-start_t:.1f}s")
             
             self._check_cancelled()
             
@@ -694,25 +756,13 @@ class AudioProcessor:
             debug_log(f"Processing complete! Output: {output_path}")
         
         return output_path
-        
-        return output_path
-
-
-# Exceptions
-class ProcessingError(Exception):
-    pass
-
-class ProcessingCancelled(Exception):
-    pass
-
-class FFmpegNotFound(Exception):
-    pass
 
 
 # Utilities
 def check_ffmpeg() -> bool:
     try:
-        result = subprocess.run(['ffmpeg', '-version'], capture_output=True,
+        ffprobe()
+        result = subprocess.run([ffmpeg(), '-version'], capture_output=True,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         return result.returncode == 0
     except:
@@ -720,10 +770,11 @@ def check_ffmpeg() -> bool:
 
 
 def get_media_info(file_path: str) -> dict:
-    cmd = ['ffprobe', '-v', 'quiet', '-print_format', 'json',
+    cmd = [ffprobe(), '-v', 'quiet', '-print_format', 'json',
            '-show_format', '-show_streams', file_path]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True,
+                                   encoding='utf-8', errors='replace',
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         if result.returncode == 0:
             import json

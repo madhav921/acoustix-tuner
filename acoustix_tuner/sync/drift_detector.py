@@ -71,17 +71,23 @@ def fit_timeline(matches: Sequence[MatchWindow], video_start: float, video_end: 
     weight = np.clip([m.score for m in matches], 1.0, 40.0)
 
     inliers = _consensus_line(t, off, config)
-    for _ in range(5):
-        mean_o, slope, mean_t, var_t = _least_squares(t[inliers], off[inliers], weight[inliers])
+    trust = weight.copy()
+    for _ in range(12):
+        mean_o, slope, mean_t, var_t = _least_squares(t[inliers], off[inliers], trust[inliers])
         residuals = off - (mean_o + slope * (t - mean_t))
         updated = np.abs(residuals) <= config.inlier_tolerance_s
-        if updated.sum() < 2 or np.array_equal(updated, inliers):
+        if updated.sum() < 2:
             break
         inliers = updated
+        # Now and then a window locks onto a wall reflection, some ms late. Let such
+        # matches count for less than the many that agree closely.
+        scale = max(5e-4, 2.0 * float(np.median(np.abs(residuals[inliers]))))
+        trust = weight / (1.0 + (residuals / scale) ** 2)
 
     n = int(inliers.sum())
     # Never believe the matches are better than 0.2 ms, however neat they look.
-    sigma = max(float(np.sqrt(np.sum(residuals[inliers] ** 2) / max(1, n - 2))), 2e-4)
+    spread = np.sum(trust[inliers] * residuals[inliers] ** 2) / np.sum(trust[inliers])
+    sigma = max(float(np.sqrt(spread * n / max(1, n - 2))), 2e-4)
     slope_std = sigma / np.sqrt(n * var_t) if var_t > 0 else np.inf
 
     duration = max(video_end - video_start, 1e-9)
@@ -95,7 +101,7 @@ def fit_timeline(matches: Sequence[MatchWindow], video_start: float, video_end: 
         farthest = max(abs(video_start - mean_t), abs(video_end - mean_t))
         uncertainty = float(np.sqrt(sigma ** 2 / n + (slope_std * farthest) ** 2))
     else:
-        mean_o, slope = float(np.average(off[inliers], weights=weight[inliers])), 0.0
+        mean_o, slope = float(np.average(off[inliers], weights=trust[inliers])), 0.0
         residuals = off - mean_o
         # Undetected drift could still be hiding inside the measurement noise.
         farthest = max(abs(video_start - mean_t), abs(video_end - mean_t))

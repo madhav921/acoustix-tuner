@@ -12,6 +12,7 @@ Features:
     - Dynamic compression
     - Volume normalization
     - Auto file naming
+    - Class Video Maker: joins a video with a separate microphone recording
 
 Quick Start:
     >>> from acoustix_tuner import AudioProcessor, EnhancementSettings
@@ -25,7 +26,7 @@ CLI:
     $ acoustix-tune lecture.mp4 --preset standard
 """
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 __author__ = "Madhav"
 
 from .processor import (
@@ -37,6 +38,8 @@ from .processor import (
     check_ffmpeg,
     get_media_info,
 )
+from .class_video import ClassVideoMaker, ClassVideoOptions, ClassVideoResult
+from .errors import Remedy, UserError
 
 __all__ = [
     "AudioProcessor",
@@ -46,5 +49,10 @@ __all__ = [
     "FFmpegNotFound",
     "check_ffmpeg",
     "get_media_info",
+    "ClassVideoMaker",
+    "ClassVideoOptions",
+    "ClassVideoResult",
+    "Remedy",
+    "UserError",
     "__version__",
 ]

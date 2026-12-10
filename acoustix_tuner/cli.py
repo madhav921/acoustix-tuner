@@ -17,7 +17,6 @@ import time
 from .processor import (
     AudioProcessor,
     EnhancementSettings,
-    ProgressInfo,
     check_ffmpeg,
     ProcessingError,
     FFmpegNotFound
@@ -75,55 +74,18 @@ def print_settings(settings: EnhancementSettings):
 
 
 class ProgressDisplay:
-    """Terminal progress display with stages."""
-    
-    STAGES = [
-        "extract", "noise", "echo", "eq", "deharsh", 
-        "deess", "compress", "smooth", "normalize", "merge"
-    ]
-    
-    STAGE_NAMES = {
-        "extract": "Extract audio",
-        "load": "Load audio",
-        "noise": "Reduce noise",
-        "echo": "Remove echo",
-        "eq": "Voice EQ",
-        "deharsh": "Smooth harshness",
-        "deess": "De-essing",
-        "compress": "Compression",
-        "smooth": "Final polish",
-        "normalize": "Normalize",
-        "save": "Save audio",
-        "merge": "Create video"
-    }
+    """Terminal progress display."""
     
     def __init__(self):
-        self.completed = set()
-        self.last_print_time = 0
+        self.started = time.time()
     
-    def update(self, info: ProgressInfo):
-        # Rate limit prints
-        now = time.time()
-        if now - self.last_print_time < 0.1 and info.overall_progress < 0.99:
-            return
-        self.last_print_time = now
-        
-        # Build progress bar
+    def update(self, progress: float, stage: str):
+        """Show progress (0-100) and the current stage."""
         bar_width = 30
-        filled = int(bar_width * info.overall_progress)
+        filled = int(bar_width * progress / 100)
         bar = "█" * filled + "░" * (bar_width - filled)
-        
-        # Time estimate
-        if info.estimated_remaining > 0:
-            time_str = f"ETA: {format_time(info.estimated_remaining)}"
-        else:
-            time_str = f"Elapsed: {format_time(info.elapsed_time)}"
-        
-        # Current stage
-        stage_name = self.STAGE_NAMES.get(info.current_stage, info.stage_description)
-        
-        # Print
-        print(f"\r   [{bar}] {info.overall_progress*100:5.1f}% │ {stage_name:<20} │ {time_str:<15}", end='', flush=True)
+        elapsed = format_time(time.time() - self.started)
+        print(f"\r   [{bar}] {progress:5.1f}% │ {stage:<30} │ Elapsed: {elapsed:<10}", end='', flush=True)
     
     def complete(self):
         print()
@@ -274,9 +236,9 @@ Presets:
             print("🎵 Processing...")
             print()
         
-        def callback(info: ProgressInfo):
+        def callback(percent: float, stage: str):
             if not args.quiet:
-                progress.update(info)
+                progress.update(percent, stage)
         
         result_path = processor.process_video(
             args.input,

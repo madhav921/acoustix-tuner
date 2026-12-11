@@ -74,7 +74,7 @@ pip install -e . pytest psutil
 pytest                                   # ~8 minutes; needs ffmpeg on PATH
 pytest tests/test_sync.py                # engine only, ~1 minute, no ffmpeg
 xvfb-run pytest tests/test_gui.py        # drives the real window (Linux CI)
-python tests/long/run_two_hour_test.py /path/with/6GB   # ~10-20 minutes
+python tests/long/run_two_hour_test.py /path/with/35GB  # 15 GB phone-style video, ~15-30 min
 ```
 
 - `tests/synth.py` builds speech-like signals and "records" them with two devices that

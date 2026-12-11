@@ -49,6 +49,8 @@ jobs:
     name: Windows program and installer
     needs: test
     runs-on: windows-latest
+    permissions:
+      contents: write
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -85,11 +87,25 @@ jobs:
           $p = Start-Process -FilePath $exe -ArgumentList "--self-test", "$PWD\installed.txt" -Wait -PassThru
           Get-Content installed.txt
           if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Name the downloads
+        shell: pwsh
+        run: |
+          Copy-Item (Get-ChildItem dist -Filter "AcoustixTuner-Setup-*.exe")[0].FullName dist\AcoustixTuner-Setup.exe
+          Compress-Archive -Path dist\AcoustixTuner -DestinationPath dist\AcoustixTuner-Portable.zip
       - uses: actions/upload-artifact@v4
         with:
           name: AcoustixTuner-Windows-Installer
-          path: dist/AcoustixTuner-Setup-*.exe
+          path: dist/AcoustixTuner-Setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: AcoustixTuner-Windows-Portable
-          path: dist/AcoustixTuner/
+          path: dist/AcoustixTuner-Portable.zip
+      - name: Publish release (version tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/AcoustixTuner-Setup.exe dist/AcoustixTuner-Portable.zip \
+            --title "Acoustix Tuner $GITHUB_REF_NAME" --latest \
+            --notes "**Install:** download **AcoustixTuner-Setup.exe** below and double-click it. Windows 10/11, 64-bit. No Python or FFmpeg needed. See the [User Guide](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/USER_GUIDE.md)."

@@ -8,7 +8,7 @@ sampling its memory, then measures the result against the ground truth.
 
     python tests/long/run_two_hour_test.py [work folder]
 
-Needs about 6 GB of free disk space. Takes roughly 15-25 minutes.
+Needs about 35 GB of free disk space (phone-like 15 GB video). Takes 15-30 minutes.
 """
 
 from __future__ import annotations
@@ -36,6 +36,9 @@ SECONDS = int(HOURS * 3600)
 OFFSET = 12.3          # microphone started 12.3 s before the camera
 PPM = 37.0             # microphone clock runs 37 ppm fast (133 ms over 2 hours)
 EXTRA = 40.0           # microphone kept running 40 s after the camera stopped
+# Phone-like picture: 1080p H.264 at 17 Mbit/s is about 7.5 GB per hour.
+VIDEO_MBPS = float(os.environ.get("ACOUSTIX_TEST_MBPS", "17"))
+SIZE = os.environ.get("ACOUSTIX_TEST_SIZE", "1920x1080")
 
 
 def log(message: str) -> None:
@@ -93,7 +96,7 @@ def write_microphone(scene: np.ndarray, wav: Path) -> None:
 
 
 def make_inputs(work: Path):
-    video, mic = work / "Class 2 hours.mp4", work / "Microphone 2 hours.wav"
+    video, mic = work / "Class 2 hours.MOV", work / "Microphone 2 hours.wav"
     if video.exists() and mic.exists():
         return video, mic
     log("generating speech")
@@ -103,12 +106,15 @@ def make_inputs(work: Path):
     log("microphone sound")
     write_microphone(scene, work / "mic16k.wav")
     run("-i", work / "mic16k.wav", "-ar", 44100, "-ac", 2, "-c:a", "pcm_s16le", mic)
-    log("one minute of 720p picture, repeated for the whole class")
-    run("-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=60", "-c:v", "libx264", "-preset",
-        "veryfast", "-b:v", "3M", "-g", "60", "-pix_fmt", "yuv420p", work / "minute.mp4")
-    run("-stream_loop", "-1", "-i", work / "minute.mp4", "-i", work / "camera.wav",
-        "-map", "0:v", "-map", "1:a", "-t", SECONDS, "-c:v", "copy", "-c:a", "aac", "-b:a",
-        "128k", video)
+    log(f"one minute of {SIZE} picture at {VIDEO_MBPS:g} Mbit/s, repeated for the whole class")
+    rate = f"{VIDEO_MBPS:g}M"
+    run("-f", "lavfi", "-i", f"testsrc2=s={SIZE}:r=30:d=60", "-c:v", "libx264", "-preset",
+        "ultrafast", "-b:v", rate, "-minrate", rate, "-maxrate", rate, "-bufsize", rate,
+        "-x264-params", "nal-hrd=cbr", "-g", "60", "-pix_fmt", "yuv420p", work / "minute.mp4")
+    # Phone-style: QuickTime file, portrait rotation flag, AAC sound.
+    run("-stream_loop", "-1", "-display_rotation", "90", "-i", work / "minute.mp4",
+        "-i", work / "camera.wav", "-map", "0:v", "-map", "1:a", "-t", SECONDS,
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", video)
     for f in ("camera.wav", "mic16k.wav", "minute.mp4"):
         (work / f).unlink()
     return video, mic
@@ -168,7 +174,7 @@ def main() -> int:
                          at=points, window=10.0)
     probe = json.loads(subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,duration,"
-         "nb_frames,channels,sample_rate", "-of", "json", result["output"]],
+         "nb_frames,channels,sample_rate:stream_side_data=rotation", "-of", "json", result["output"]],
         capture_output=True, check=True).stdout)
 
     report = {
@@ -181,6 +187,7 @@ def main() -> int:
         "stage_seconds": result["stage_seconds"],
         "peak_memory_python_MB": round(watch.python_peak / 1e6),
         "peak_memory_with_ffmpeg_MB": round(watch.total_peak / 1e6),
+        "input_video_GB": round(video.stat().st_size / 1e9, 2),
         "output_GB": round(os.path.getsize(result["output"]) / 1e9, 3),
         "output_streams": probe["streams"],
         "enhancement": result["enhancement"],

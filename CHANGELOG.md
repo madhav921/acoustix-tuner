@@ -18,7 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crossfaded overlapping chunks processed in parallel.
 - `acoustix-class-video` command line, `--self-test`, `--enhancer`.
 - Windows installer (per-user, FFmpeg bundled) built and self-tested by GitHub Actions.
-- User guide, Windows guide, developer notes; unit, end-to-end, GUI and two-hour tests.
+- User guide, Windows guide, developer notes; unit, end-to-end, GUI and two-hour tests
+  (phone-style 15 GB, 1080p MOV: exact sync, 5 minutes, 1 GB memory).
+- Fixed download link: `releases/latest/download/AcoustixTuner-Setup.exe`, published by
+  CI on version tags together with a portable zip.
+- Plain message when the output drive cannot hold files over 4 GB (FAT32).
 
 ### Fixed
 - `pip install` failed: `pyproject.toml` had an invalid empty author e-mail.

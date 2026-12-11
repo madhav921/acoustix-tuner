@@ -226,6 +226,10 @@ class ClassVideoMaker:
                             "saved. Please try again.", str(error)) from error
         except (ProcessingError, OSError, MemoryError, ValueError) as error:
             log.exception("job failed")
+            if _is_too_large(error):
+                raise UserError("The finished video is too big for this drive (it is formatted "
+                                "for small files only). Please copy the recordings to the "
+                                "computer's own disk and try again.", str(error)) from error
             if _is_disk_full(error):
                 raise UserError("There is not enough free space on the computer. Please delete "
                                 "some files you no longer need and try again.",
@@ -607,6 +611,13 @@ def _clock(seconds: float) -> str:
     minutes, rest = divmod(int(seconds), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours}:{minutes:02d}:{rest:02d}" if hours else f"{minutes}:{rest:02d}"
+
+
+def _is_too_large(error: BaseException) -> bool:
+    """FAT32 drives (USB sticks, SD cards) cannot hold files over 4 GB."""
+    if isinstance(error, OSError) and error.errno == 27:          # EFBIG
+        return True
+    return "file too large" in str(error).lower()
 
 
 def _is_disk_full(error: BaseException) -> bool:

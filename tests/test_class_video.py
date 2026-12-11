@@ -530,3 +530,16 @@ def test_window_does_not_shadow_tk_internals():
     ours = set(re.findall(r"self\.(_\w+)\s*=", source)) | set(re.findall(r"def (_\w+)", source))
     assert ours & set(dir(ctk.CTk)) - {"__init__"} == set()
     assert ours & set(dir(ctk.CTkToplevel)) - {"__init__"} == set()
+
+
+def test_file_too_large_is_explained(video, talk, tmp_path, monkeypatch):
+    """A FAT32 USB stick cannot hold a video over 4 GB."""
+    from acoustix_tuner.media.runner import FFmpegError
+
+    def too_large(*_args, **_kwargs):
+        raise FFmpegError("ffmpeg exited with code 1: Error writing trailer: File too large")
+
+    monkeypatch.setattr(class_video.muxer, "mux", too_large)
+    with pytest.raises(UserError, match="too big for this drive"):
+        create(video, make_mic(tmp_path / "m.wav", talk), tmp_path)
+    assert leftovers(tmp_path) == []

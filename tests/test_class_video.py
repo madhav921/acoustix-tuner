@@ -299,8 +299,50 @@ def test_suggested_name(tmp_path):
     assert suggest_output_path(str(video)) == str(tmp_path / "Class_11_December_Final.mp4")
 
 
-@pytest.mark.parametrize("when", ["Checking", "Enhancing", "Creating", "Verifying"])
-def test_cancel_leaves_nothing_behind(video, talk, tmp_path, when):
+@pytest.fixture
+def windows_file_locking(monkeypatch):
+    """Like Windows: a file cannot be deleted while a live array maps it."""
+    import gc
+    import weakref
+    live = []                   # weak references; arrays are not hashable
+    real_memmap = np.memmap
+
+    def tracked_memmap(*args, **kwargs):
+        array = real_memmap(*args, **kwargs)
+        live.append(weakref.ref(array))
+        return array
+
+    def mapped(path):
+        gc.collect()
+        arrays = [ref() for ref in live]
+        return any(a is not None and a.filename and os.path.exists(a.filename)
+                   and os.path.exists(path) and os.path.samefile(str(a.filename), path)
+                   for a in arrays)
+
+    real_unlink, real_rmtree = os.unlink, class_video.shutil.rmtree
+
+    def unlink(path, *a, **k):
+        if mapped(path):
+            raise PermissionError(13, "file is mapped", path)
+        return real_unlink(path, *a, **k)
+
+    def rmtree(path, ignore_errors=False, **k):
+        for name in os.listdir(path) if os.path.isdir(path) else []:
+            if mapped(os.path.join(path, name)):
+                if ignore_errors:
+                    return None
+                raise PermissionError(13, "file is mapped", name)
+        return real_rmtree(path, ignore_errors=ignore_errors, **k)
+
+    monkeypatch.setattr(class_video.audio_io.np, "memmap", tracked_memmap)
+    monkeypatch.setattr(class_video.os, "unlink", unlink)
+    monkeypatch.setattr(class_video.shutil, "rmtree", rmtree)
+    yield
+    gc.collect()
+
+
+@pytest.mark.parametrize("when", ["Checking", "Finding", "Enhancing", "Creating", "Verifying"])
+def test_cancel_leaves_nothing_behind(video, talk, tmp_path, when, windows_file_locking):
     mic = make_mic(tmp_path / "m.wav", talk)
     maker = ClassVideoMaker(ClassVideoOptions(output_dir=str(tmp_path)))
     temp_before = set(Path(tempfile.gettempdir()).glob(class_video.TEMP_PREFIX + "*"))

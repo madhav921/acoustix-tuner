@@ -15,12 +15,14 @@ final name after it has passed verification.
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import shutil
 import tempfile
 import threading
 import time
+import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -112,6 +114,17 @@ def _remove(path: str) -> None:
             if attempt == 9:
                 log.warning("could not delete %s: %s", path, error)
             time.sleep(0.2)
+
+
+def _remove_tree(folder: str) -> None:
+    """Delete a working folder, waiting briefly for Windows to release its files."""
+    for attempt in range(20):
+        gc.collect()
+        shutil.rmtree(folder, ignore_errors=True)
+        if not os.path.exists(folder):
+            return
+        time.sleep(0.25)
+    log.warning("could not delete %s; it will be removed on a later run", folder)
 
 
 def _clean_stale(folder: Path) -> None:
@@ -289,11 +302,15 @@ class ClassVideoMaker:
 
             job.check()
             output = self._publish(part, video.path, folder)
+        except BaseException as error:
+            # The finished inner calls still hold memory-mapped working files through
+            # the traceback, and Windows cannot delete a mapped file.
+            traceback.clear_frames(error.__traceback__.tb_next)
+            raise
         finally:
-            # Windows cannot delete files that are still memory-mapped.
             camera = microphone = voice = None      # noqa: F841
             _remove(part)
-            shutil.rmtree(temp, ignore_errors=True)
+            _remove_tree(temp)
 
         log.info("finished %s\ntimings %s\nworst sync error %.1f ms", output, timings,
                  report.worst_sync_error_s * 1000)

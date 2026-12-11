@@ -27,10 +27,10 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-# GPL build of FFmpeg 7.1 for 64-bit Windows (includes the x264 encoder used when a
+# GPL build of FFmpeg 8.1 for 64-bit Windows (includes the x264 encoder used when a
 # video has to be converted).
 FFMPEG_URL = ("https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/"
-              "ffmpeg-n7.1-latest-win64-gpl-7.1.zip")
+              "ffmpeg-n8.1-latest-win64-gpl-8.1.zip")
 
 
 def version() -> str:
